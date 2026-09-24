@@ -48,6 +48,8 @@ test("known contract errors have readable messages", () => {
   const data = encodeErrorResult({ abi: treasuryAbi, errorName: "AlreadyApproved" });
   assert.match(friendlyError({ data }), /đã duyệt/);
   assert.match(friendlyError({ cause: { data } }), /đã duyệt/);
+  const outOfField = encodeErrorResult({ abi: treasuryAbi, errorName: "PublicSignalOutOfField", args: [6] });
+  assert.match(friendlyError({ data: outOfField }), /scalar field/);
   const tokenData = encodeErrorResult({ abi: tokenAbi, errorName: "ERC20InsufficientBalance", args: [a, 0n, 1n] });
   assert.match(friendlyError({ cause: { data: tokenData } }), /Số dư ví không đủ/);
 });

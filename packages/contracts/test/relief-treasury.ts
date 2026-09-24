@@ -10,6 +10,9 @@ const PAYOUT = 100_000_000n;
 const RECEIPT = ethers.sha256(ethers.toUtf8Bytes("synthetic redacted receipt bytes"));
 const ALLOCATION = 42n;
 const NULLIFIER = 555n;
+const SCALAR_R = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+const BASE_Q = 21888242871839275222246405745257275088696311157297823662689037894645226208583n;
+const MAX_PROPOSAL_AMOUNT = (1n << 64n) - 1n;
 const PROOF: { a: [bigint, bigint]; b: [[bigint, bigint], [bigint, bigint]]; c: [bigint, bigint] } = {
   a: [0n, 0n],
   b: [[0n, 0n], [0n, 0n]],
@@ -92,6 +95,8 @@ describe("ReliefTreasury — Phase 2", function () {
     expect(await f.treasury.getApprovers()).to.deep.equal(f.approvers.map((signer) => signer.address));
     expect(await f.treasury.APPROVER_COUNT()).to.equal(5n);
     expect(await f.treasury.APPROVAL_THRESHOLD()).to.equal(3n);
+    expect(await f.treasury.SNARK_SCALAR_FIELD()).to.equal(SCALAR_R);
+    expect(await f.treasury.MAX_PROPOSAL_AMOUNT()).to.equal(MAX_PROPOSAL_AMOUNT);
     expect(await f.treasury.isApprover(f.outsider.address)).to.equal(false);
     expect(await f.treasury.privacyRequired()).to.equal(true);
     expect(await f.token.name()).to.equal("Relief Mock VND");
@@ -149,6 +154,25 @@ describe("ReliefTreasury — Phase 2", function () {
       .to.be.revertedWithCustomError(f.treasury, "InactiveCampaign");
     await expect(f.treasury.connect(f.proposer).updateBeneficiaryRoot(3, SECOND_ROOT))
       .to.be.revertedWithCustomError(f.treasury, "UnknownCampaign");
+  });
+
+  it("uses scalar r for campaign roots and allocation IDs, rejecting the interval [r, q)", async function () {
+    const f = await loadFixture(setup);
+    await expect(f.treasury.connect(f.proposer).createCampaign("ipfs://synthetic", SCALAR_R - 1n))
+      .to.emit(f.treasury, "CampaignCreated");
+    for (const invalid of [SCALAR_R, BASE_Q - 1n, BASE_Q]) {
+      await expect(f.treasury.connect(f.proposer).createCampaign("ipfs://synthetic", invalid))
+        .to.be.revertedWithCustomError(f.treasury, "InvalidRoot");
+      await expect(f.treasury.connect(f.proposer).updateBeneficiaryRoot(1, invalid))
+        .to.be.revertedWithCustomError(f.treasury, "InvalidRoot");
+    }
+    const expiry = BigInt((await time.latest()) + 3600);
+    await expect(f.treasury.connect(f.proposer).createProposal(1, await f.token.getAddress(), f.payout.address, 1n, RECEIPT, SCALAR_R - 1n, expiry))
+      .to.emit(f.treasury, "ProposalCreated");
+    for (const invalid of [SCALAR_R, BASE_Q - 1n, BASE_Q]) {
+      await expect(f.treasury.connect(f.proposer).createProposal(1, await f.token.getAddress(), f.payout.address, 1n, RECEIPT, invalid, expiry))
+        .to.be.revertedWithCustomError(f.treasury, "InvalidAllocationId");
+    }
   });
 
   it("attributes only atomic supported-token donations and rejects zero, unknown and inactive campaigns", async function () {
@@ -230,6 +254,25 @@ describe("ReliefTreasury — Phase 2", function () {
     const tooLate = BigInt((await time.latest()) + 31 * 24 * 60 * 60);
     await expect(f.treasury.connect(f.proposer).createProposal(1, await f.token.getAddress(), f.payout.address, 1, RECEIPT, 1, tooLate))
       .to.be.revertedWithCustomError(f.treasury, "InvalidExpiry");
+  });
+
+  it("accepts the 64-bit proposal maximum with sufficient accounting, rejects 2^64, and does not cap donations", async function () {
+    const f = await loadFixture(setup);
+    await campaign(f);
+    const donation = 1n << 64n;
+    await f.token.mint(f.donor.address, donation);
+    await f.token.connect(f.donor).approve(await f.treasury.getAddress(), donation);
+    await f.treasury.connect(f.donor).donate(1, await f.token.getAddress(), donation);
+    expect((await f.treasury.campaigns(1)).totalReceived).to.equal(donation);
+    const expiry = BigInt((await time.latest()) + 3600);
+    await expect(f.treasury.connect(f.proposer).createProposal(1, await f.token.getAddress(), f.payout.address, donation, RECEIPT, 1n, expiry))
+      .to.be.revertedWithCustomError(f.treasury, "InvalidAmount");
+    const id = await proposal(f, { amount: MAX_PROPOSAL_AMOUNT });
+    expect((await f.treasury.proposals(id)).amount).to.equal(MAX_PROPOSAL_AMOUNT);
+    await approve(f, id);
+    await f.treasury.executeProposal(id, PROOF, await signals(f, id));
+    expect(await f.token.balanceOf(f.payout.address)).to.equal(MAX_PROPOSAL_AMOUNT);
+    expect(await f.treasury.remainingCampaignBalance(1)).to.equal(1n);
   });
 
   it("counts unique approvals, permits revocation and rejects non-approvers or duplicate actions", async function () {
@@ -333,6 +376,28 @@ describe("ReliefTreasury — Phase 2", function () {
     await expect(f.treasury.executeProposal(second, PROOF, await signals(f, second, NULLIFIER)))
       .to.be.revertedWithCustomError(f.treasury, "NullifierAlreadyUsed");
     expect((await f.treasury.proposals(second)).status).to.equal(0n);
+  });
+
+  it("rejects every public signal in [r, q), including nullifier, before proof verification", async function () {
+    const f = await loadFixture(setup);
+    await campaign(f);
+    await f.treasury.connect(f.donor).donate(1, await f.token.getAddress(), DONATION);
+    const id = await proposal(f);
+    await approve(f, id);
+    const correct = await signals(f, id);
+    for (let index = 0; index < 7; index++) {
+      for (const invalid of [SCALAR_R, BASE_Q - 1n]) {
+        const wrong = [...correct];
+        wrong[index] = invalid;
+        await expect(f.treasury.executeProposal(id, PROOF, wrong))
+          .to.be.revertedWithCustomError(f.treasury, "PublicSignalOutOfField").withArgs(index);
+      }
+    }
+    expect((await f.treasury.proposals(id)).status).to.equal(0n);
+    const maxValidNullifier = [...correct];
+    maxValidNullifier[6] = SCALAR_R - 1n;
+    await f.treasury.executeProposal(id, PROOF, maxValidNullifier);
+    expect(await f.treasury.usedNullifiers(SCALAR_R - 1n)).to.equal(true);
   });
 
   it("rejects cancellation and execution after expiry or cancellation", async function () {

@@ -1,4 +1,4 @@
-// Generated from the Phase 2 Hardhat artifact ABI. Keep in sync with contract compilation.
+// Generated from the current Hardhat ReliefTreasury artifact ABI. Keep in sync with contract compilation.
 export const treasuryAbi = [
   {
     "inputs": [
@@ -191,6 +191,17 @@ export const treasuryAbi = [
       }
     ],
     "name": "PublicSignalMismatch",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint8",
+        "name": "index",
+        "type": "uint8"
+      }
+    ],
+    "name": "PublicSignalOutOfField",
     "type": "error"
   },
   {
@@ -666,6 +677,19 @@ export const treasuryAbi = [
         "internalType": "bytes32",
         "name": "",
         "type": "bytes32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_PROPOSAL_AMOUNT",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
       }
     ],
     "stateMutability": "view",

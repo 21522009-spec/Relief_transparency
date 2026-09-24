@@ -57,7 +57,7 @@ Build an EVM-based application where the public can audit donations and relief d
 - **FR-PROP-002** A proposal MUST contain campaign ID, token, payout address, amount, receipt commitment, beneficiary-root snapshot, allocation ID, creation time and expiry time.
 - **FR-PROP-003** The proposal MUST snapshot the campaign root active at creation.
 - **FR-PROP-004** Payout address MUST be non-zero.
-- **FR-PROP-005** Amount MUST be greater than zero.
+- **FR-PROP-005** Proposal amount MUST be greater than zero and less than `2^64` for the circuit comparator. Donation totals are not subject to this 64-bit bound.
 - **FR-PROP-006** Expiry MUST be later than creation time and within a documented maximum duration.
 - **FR-PROP-007** Proposal fields MUST be immutable after creation.
 - **FR-PROP-008** Correcting a proposal MUST require cancellation and creation of a new proposal.
@@ -111,7 +111,7 @@ Build an EVM-based application where the public can audit donations and relief d
 - **FR-ZKP-004** A proof MUST establish Merkle membership without revealing identity secret, salt, maximum amount or Merkle path.
 - **FR-ZKP-005** A proof MUST establish that public payout amount is less than or equal to private maximum amount.
 - **FR-ZKP-006** A proof MUST bind campaign ID, proposal ID, payout address, amount, allocation ID and nullifier.
-- **FR-ZKP-007** The treasury MUST compare every public signal with on-chain proposal data before accepting a proof.
+- **FR-ZKP-007** The treasury MUST compare every public signal with on-chain proposal data before accepting a proof. Every Circom public signal MUST be less than the BN254 scalar field `r = 21888242871839275222246405745257275088548364400416034343698204186575808495617`; the curve base field `q` MUST NOT be used as the signal bound.
 - **FR-ZKP-008** The treasury MUST reject an invalid proof.
 - **FR-ZKP-009** The treasury MUST store used nullifiers and reject reuse.
 - **FR-ZKP-010** Nullifier derivation MUST bind identity secret, campaign ID and allocation ID.
@@ -283,4 +283,3 @@ The MVP is done only when:
 - Add an indexer or subgraph.
 - Add bilingual Vietnamese/English UI.
 - Add hardware-wallet testing.
-

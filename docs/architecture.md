@@ -195,6 +195,8 @@ struct Proposal {
 
 `allocationId` is a random non-identifying field value created off-chain. It permits separate approved allocations for the same private beneficiary without publishing identity.
 
+Proposal `amount` and private `maxAmount` are positive 64-bit values (`< 2^64`) for the later circuit comparator. Donation totals are not limited to 64 bits.
+
 #### Required storage
 
 ```text
@@ -277,6 +279,8 @@ event ProposalExecuted(uint256 indexed proposalId, bytes32 indexed nullifier, ad
 Event parameter details may be adjusted for Solidity constraints, but the dashboard MUST be able to reconstruct the required audit timeline.
 
 ## 7. ZKP and commitment architecture
+
+Circom arithmetic uses the BN254 **scalar field** `r = 21888242871839275222246405745257275088548364400416034343698204186575808495617`. Every field input and every public signal must be `< r`. The curve **base field** `q = 21888242871839275222246405745257275088696311157297823662689037894645226208583` is not used to validate Circom signals. EVM addresses are encoded as unsigned, big-endian 160-bit integers; `amount` and `maxAmount` are each constrained to 64 bits.
 
 ### 7.1 Private allocation record
 
@@ -522,4 +526,3 @@ When documents conflict, use this priority:
 2. `threat-model.md` for mandatory security controls.
 3. `architecture.md` for implementation structure and recommended design.
 4. Existing README or source comments.
-

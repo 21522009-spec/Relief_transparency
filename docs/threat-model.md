@@ -312,7 +312,7 @@ Required controls:
 
 - Use a shared public-signal order.
 - Encode EVM address as its unsigned 160-bit integer.
-- Check every input is within the BN254 scalar field where applicable.
+- Check every Circom input and public signal against BN254 scalar field `r = 21888242871839275222246405745257275088548364400416034343698204186575808495617`. The curve base field `q` is not the signal bound.
 - Define endianness and serialization in shared TypeScript utilities.
 - Add cross-language test vectors.
 
@@ -323,7 +323,7 @@ Risk: field arithmetic allows wraparound, invalidating `amount <= maxAmount` int
 Required controls:
 
 - Use a reviewed comparator template.
-- Bound `amount` and `maxAmount` to an explicit bit width sufficient for demo values.
+- Bound proposal `amount` and private `maxAmount` to 64 bits; donation totals need no 64-bit cap.
 - Test zero, exact maximum, maximum plus one and largest supported value.
 
 ### Trusted setup
@@ -479,4 +479,3 @@ The user interface and report MUST NOT describe the prototype as anonymous, trus
 - [ ] No secrets or PII found by repository scan.
 - [ ] 3-of-5 demo and failure cases recorded.
 - [ ] Accepted risks included in final report and UI disclosure.
-

@@ -5,7 +5,7 @@ Educational monorepo for a test-token relief donation and audit prototype. Phase
 ## Safety boundary
 
 - Use local development chains and test tokens only. Never use real funds.
-- Never commit private keys, secrets, PII, unredacted receipts, or private proof inputs.
+- Never commit private keys, operational secrets, PII, unredacted receipts, or operational private proof inputs. The checked-in Phase 4 vectors contain visibly synthetic test values only.
 - `.env.example` contains empty placeholders only. Local Hardhat accounts are for development and must not be reused elsewhere.
 - The 3-of-5 policy cannot resist three colluding or compromised approvers. Approver membership is fixed in the MVP, so recovery from lost/compromised signer keys requires a reviewed replacement deployment.
 - This prototype is not anonymous, production-ready, professionally audited, or safe for charitable funds. A receipt hash proves byte integrity, not authenticity.
@@ -52,10 +52,10 @@ The Circom smoke circuit is intentionally small and only checks compilation. The
 
 - `MockVND` is an owner-minted test ERC-20 with zero decimals. A deployed treasury supports exactly one immutable token address. Donations transfer and attribute tokens in one transaction; direct token transfers remain unattributed.
 - Deployment fixes five unique approver addresses and a threshold of three. Admin can manage proposer/guardian roles but cannot change approver membership or transfer treasury tokens outside the proposal flow.
-- A proposal stores the campaign root active when it is created. Business fields cannot be edited. Expiry must be within 30 days of creation. Pending proposals past expiry are treated as expired by callers/UI.
+- A proposal stores the campaign root active when it is created. Business fields cannot be edited. Proposal `amount` must be positive and `< 2^64`; donation totals have no 64-bit cap. Expiry must be within 30 days of creation. Pending proposals past expiry are treated as expired by callers/UI.
 - Approvers may approve or revoke while a proposal is pending and unexpired. Any account may execute after three active approvals, adequate campaign and actual token balances, and the configured proof check.
 - `privacyRequired` is immutable. When true, execution requires the verifier adapter to accept the seven public signals. When false, proof verification is skipped and the deployment must be clearly labeled as a local development mode. Both modes compare proposal signals and reject reused nullifiers.
-- Public signal order is `beneficiaryRoot`, `campaignId`, `proposalId`, `payoutAddressAsField`, `amount`, `allocationId`, `nullifier`. EVM addresses are encoded as unsigned 160-bit integers. Root, allocation ID, amount, and nullifier must be below the BN254 scalar field.
+- Public signal order is `beneficiaryRoot`, `campaignId`, `proposalId`, `payoutAddressAsField`, `amount`, `allocationId`, `nullifier`. EVM addresses are encoded as unsigned 160-bit integers. Every public signal is checked against BN254 Circom scalar field `r`, including the nullifier. Curve base field `q` is not used to validate signals.
 - Guardian can pause donations and execution. Only `DEFAULT_ADMIN_ROLE` can unpause. Pause does not give transfer authority. Proposal creation, approvals, revocation and cancellation remain available while paused.
 - The local deployment keeps its admin role so it can unpause after an incident. Renouncing every admin would remove that recovery path; any later governance change needs a separate review.
 - Receipt commitments are SHA-256 hashes of the exact final redacted file bytes or exact encrypted ciphertext bytes. The contract stores the commitment but cannot verify off-chain content, redaction or real-world authenticity.
@@ -91,11 +91,41 @@ Copy `.env.example` to `apps/web/.env.local`, then fill `NEXT_PUBLIC_CHAIN_ID=31
 
 Direct RPC event scanning from block zero is suitable for the local demo. Some public RPCs cap log ranges; use a reviewed indexer or paginated log queries before scaling. A malicious RPC can still misreport both reads and events; compare important transactions in an independent explorer/RPC. Metadata URI contents are operator-controlled and must be reviewed before publication. Payout addresses, timing and amounts remain public and linkable.
 
+## Phase 4 synthetic allocation generator
+
+Phase 4 adds an operator-side Poseidon allocation pipeline. It accepts **synthetic test data only**; the JSON input must have `purpose: "synthetic-test-only"` and each allocation must contain exactly `identitySecret`, `campaignId`, `payoutAddress`, `maxAmount`, `allocationId`, and `randomSalt`. Field values in JSON are canonical unsigned decimal strings. JavaScript `number` values, negative values, values at or above the BN254 scalar modulus `r`, zero secrets/salts/IDs/amounts, extra PII fields, mixed campaign IDs and duplicate allocation IDs are rejected. Proposal `amount` and private `maxAmount` are each limited to 64 bits for the later circuit comparator.
+
+Encoding and commitments are fixed as follows:
+
+```text
+r (Circom scalar field) = 21888242871839275222246405745257275088548364400416034343698204186575808495617
+q (curve base field)   = 21888242871839275222246405745257275088696311157297823662689037894645226208583
+payoutAddressAsField = unsigned big-endian integer of the 20 address bytes
+leaf = Poseidon(identitySecret, campaignId, payoutAddressAsField,
+                maxAmount, allocationId, randomSalt)
+nullifier = Poseidon(identitySecret, campaignId, allocationId)
+parent = Poseidon(leftChild, rightChild)
+```
+
+The tree has depth 8 and up to 256 leaves. Allocations occupy leaves in input order; unused leaf slots are the field value zero. Path index `0` means the current node is left of its sibling, `1` means right. Paths list the leaf-level sibling first and root-level sibling last. All output field values and path indices are decimal strings; array positions and fixture counts are ordinary metadata, not blockchain values. The generated root can be supplied to `createCampaign` or `updateBeneficiaryRoot`. The generator sends no transaction. `ReliefTreasury` now rejects values `>= r` and proposal amounts `>= 2^64`.
+
+From the repository root, run:
+
+```powershell
+pnpm --filter @relief/circuits generate:synthetic
+pnpm --filter @relief/circuits generate:synthetic -- --input fixtures/synthetic-allocations.json --index 1
+pnpm --filter @relief/circuits test:allocations
+```
+
+The generator writes `packages/circuits/build/phase4/public.json` (campaign ID, count and root) and `packages/circuits/build/phase4/private.json` (selected synthetic allocation, leaf, nullifier and Merkle path). Both generated files are Git-ignored; `private.json` is **not encrypted** and must remain in a trusted test environment. The CLI does not print secrets, salts, leaves or private paths. Never pass real beneficiary material to this demonstration generator.
+
+The frozen cross-language vector is `packages/circuits/test-vectors/poseidon-depth8.synthetic.json`; its three allocations, leaves, nullifiers, root and selected path are all synthetic and intentionally committed so Phase 5 Circom tests can compare exact values. Recreate it with `pnpm --filter @relief/circuits vector:synthetic`, then review any diff. The source input is `packages/circuits/fixtures/synthetic-allocations.json`. Phase 5 still needs circuit constraints, negative witness tests, Groth16 setup and verifier integration.
+
 ## Workspace
 
 - `apps/web`: Next.js + TypeScript public dashboard with viem wallet/RPC integration and local receipt hash checking.
 - `packages/contracts`: Hardhat contracts, local deployment script and positive/negative tests.
-- `packages/circuits`: Circom smoke-test circuit and snarkjs inspection.
-- `packages/shared`: shared 3-of-5 constants and public-signal ordering placeholder.
+- `packages/circuits`: Circom smoke test, snarkjs inspection, Phase 4 Poseidon tree and synthetic fixture generator.
+- `packages/shared`: shared 3-of-5 constants, public-signal order and strict allocation field/address encoding.
 
 Dependency versions are exact in package manifests and `pnpm-lock.yaml` is the lockfile. Generated build outputs are ignored.

@@ -17,8 +17,9 @@ contract ReliefTreasury is AccessControl, Pausable, ReentrancyGuard {
     uint8 public constant APPROVER_COUNT = 5;
     uint8 public constant APPROVAL_THRESHOLD = 3;
     uint64 public constant MAX_PROPOSAL_DURATION = 30 days;
+    uint256 public constant MAX_PROPOSAL_AMOUNT = type(uint64).max;
     uint256 public constant SNARK_SCALAR_FIELD =
-        21888242871839275222246405745257275088696311157297823662689037894645226208583;
+        21888242871839275222246405745257275088548364400416034343698204186575808495617;
 
     enum ProposalStatus {
         Pending,
@@ -70,6 +71,7 @@ contract ReliefTreasury is AccessControl, Pausable, ReentrancyGuard {
     error ApprovalNotFound();
     error QuorumNotReached();
     error PublicSignalMismatch(uint8 index);
+    error PublicSignalOutOfField(uint8 index);
     error InvalidNullifier();
     error NullifierAlreadyUsed();
     error InvalidProof();
@@ -230,7 +232,7 @@ contract ReliefTreasury is AccessControl, Pausable, ReentrancyGuard {
         Campaign storage campaign = _activeCampaign(campaignId);
         _requireSupportedToken(token);
         if (payoutAddress == address(0)) revert ZeroAddress();
-        if (amount == 0 || amount >= SNARK_SCALAR_FIELD) revert InvalidAmount();
+        if (amount == 0 || amount > MAX_PROPOSAL_AMOUNT) revert InvalidAmount();
         if (receiptCommitment == bytes32(0)) revert InvalidReceiptCommitment();
         if (allocationId == 0 || allocationId >= SNARK_SCALAR_FIELD) revert InvalidAllocationId();
         if (expiresAt <= block.timestamp || expiresAt > block.timestamp + MAX_PROPOSAL_DURATION) {
@@ -291,6 +293,9 @@ contract ReliefTreasury is AccessControl, Pausable, ReentrancyGuard {
         Proposal storage proposal = _pendingUnexpiredProposal(proposalId);
         if (proposal.approvalCount < APPROVAL_THRESHOLD) revert QuorumNotReached();
 
+        for (uint8 i = 0; i < publicSignals.length; ++i) {
+            if (publicSignals[i] >= SNARK_SCALAR_FIELD) revert PublicSignalOutOfField(i);
+        }
         _requireMatchingSignals(proposalId, proposal, publicSignals);
         uint256 nullifier = publicSignals[6];
         if (nullifier == 0 || nullifier >= SNARK_SCALAR_FIELD) revert InvalidNullifier();

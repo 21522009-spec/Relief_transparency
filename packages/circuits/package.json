@@ -2,10 +2,25 @@
   "name": "@relief/circuits",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "scripts": {
-    "build": "pnpm compile",
+    "build": "pnpm compile && pnpm typecheck",
     "compile": "circom circuits/smoke.circom --r1cs --wasm --sym --output build",
-    "test": "pnpm compile && pnpm test:snarkjs",
-    "test:snarkjs": "snarkjs r1cs info build/smoke.r1cs"
+    "test": "pnpm compile && pnpm test:snarkjs && pnpm test:allocations",
+    "test:snarkjs": "snarkjs r1cs info build/smoke.r1cs",
+    "test:allocations": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "generate:synthetic": "tsx src/generate-fixture.ts",
+    "vector:synthetic": "tsx src/write-reference-vector.ts"
+  },
+  "dependencies": {
+    "@relief/shared": "workspace:*",
+    "circomlibjs": "0.1.7"
+  },
+  "devDependencies": {
+    "@types/circomlibjs": "0.1.6",
+    "@types/node": "24.10.1",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
   }
 }

@@ -40,7 +40,7 @@ The integration flow deploys `MockVND`, `MockVerifier` and `ReliefTreasury`, don
 | FR-PROP-002 | Done | `Proposal` stores all specified fields; snapshot test |
 | FR-PROP-003 | Done | root captured at creation; old/new root test |
 | FR-PROP-004 | Done | zero payout reverts |
-| FR-PROP-005 | Done | zero amount reverts |
+| FR-PROP-005 | Done | zero and `>= 2^64` proposal amounts revert; `2^64 - 1` executes with sufficient accounting |
 | FR-PROP-006 | Done | expiry after creation and within 30 days; invalid and boundary tests |
 | FR-PROP-007 | Done | no business-field mutation method; before/after approval comparison |
 | FR-PROP-008 | Done | cancellation is terminal; new proposal uses new ID |

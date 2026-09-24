@@ -1,0 +1,29 @@
+{
+  "purpose": "synthetic-test-only",
+  "allocations": [
+    {
+      "identitySecret": "10101",
+      "campaignId": "7",
+      "payoutAddress": "0x00000000000000000000000000000000000000A1",
+      "maxAmount": "500000000",
+      "allocationId": "1001",
+      "randomSalt": "71001"
+    },
+    {
+      "identitySecret": "20202",
+      "campaignId": "7",
+      "payoutAddress": "0x00000000000000000000000000000000000000B2",
+      "maxAmount": "120000000",
+      "allocationId": "1002",
+      "randomSalt": "72002"
+    },
+    {
+      "identitySecret": "30303",
+      "campaignId": "7",
+      "payoutAddress": "0x00000000000000000000000000000000000000C3",
+      "maxAmount": "80000000",
+      "allocationId": "1003",
+      "randomSalt": "73003"
+    }
+  ]
+}
