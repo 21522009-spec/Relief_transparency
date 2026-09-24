@@ -1,5 +1,8 @@
 # Dependencies
 node_modules/
+**/node_modules/
+**/dist/
+**/*.tsbuildinfo
 
 # Environment and secrets
 .env
@@ -7,24 +10,28 @@ node_modules/
 !.env.example
 
 # Hardhat
-cache/
-artifacts/
-coverage/
-typechain-types/
+packages/contracts/cache/
+packages/contracts/artifacts/
+packages/contracts/coverage/
+packages/contracts/typechain-types/
 
 # Next.js
-.next/
-out/
+apps/web/.next/
+apps/web/out/
+apps/web/next-env.d.ts
 
 # Circom/snarkjs generated files
+packages/circuits/build/*
+!packages/circuits/build/.gitkeep
 *.ptau
 *.zkey
 *.wtns
 *.r1cs
 *.sym
 
-# Logs
+# Logs and local secrets
 *.log
+*.pem
 
 # OS/editor
 .DS_Store

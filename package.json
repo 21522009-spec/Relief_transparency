@@ -1,6 +1,22 @@
 {
-	"devDependencies": {
-		"snarkjs": "^0.7.6",
-		"circomlib": "^2.0.5"
-	}
+  "name": "relief-transparency",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.26.1",
+  "engines": { "node": ">=24.11.1" },
+  "scripts": {
+    "build": "pnpm --recursive --if-present build",
+    "test": "pnpm --recursive --if-present test",
+    "typecheck": "pnpm --recursive --if-present typecheck",
+    "compile:contracts": "pnpm --filter @relief/contracts compile",
+    "test:contracts": "pnpm --filter @relief/contracts test",
+    "compile:circuits": "pnpm --filter @relief/circuits compile",
+    "test:snarkjs": "pnpm --filter @relief/circuits test:snarkjs",
+    "dev:web": "pnpm --filter @relief/web dev"
+  },
+  "devDependencies": {
+    "circomlib": "2.0.5",
+    "snarkjs": "0.7.6",
+    "typescript": "5.9.3"
+  }
 }

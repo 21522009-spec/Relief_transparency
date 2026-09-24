@@ -1,0 +1,11 @@
+{
+  "name": "@relief/circuits",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "pnpm compile",
+    "compile": "circom circuits/smoke.circom --r1cs --wasm --sym --output build",
+    "test": "pnpm compile && pnpm test:snarkjs",
+    "test:snarkjs": "snarkjs r1cs info build/smoke.r1cs"
+  }
+}
