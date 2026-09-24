@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Hardhat
+cache/
+artifacts/
+coverage/
+typechain-types/
+
+# Next.js
+.next/
+out/
+
+# Circom/snarkjs generated files
+*.ptau
+*.zkey
+*.wtns
+*.r1cs
+*.sym
+
+# Logs
+*.log
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
