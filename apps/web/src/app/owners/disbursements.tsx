@@ -1,16 +1,18 @@
 'use client';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import styles from './portal.module.css';
+import { HashCheck } from '../disbursements/hash-check';
 
 type Member = { userId: string; username: string; name: string; status: string };
-type Outflow = { key: string; eventId: string; amountVnd: number | null; at: string | null; kind: string | null; status: string | null; reason: string | null; proposalId: string | null; note: string | null; classifiedAt: string | null };
-type Figures = { incomeVnd: number; committedVnd: number; reportedVnd: number; spentVnd: number; unexplainedVnd: number; availableVnd: number; outflows: Outflow[] };
-type MyFund = Figures & { fundId: string; name: string; incomeKnown: boolean; ready: boolean; members: Member[] };
+type Outflow = { key: string; source: 'bank' | 'statement'; eventId: string | null; description: string | null; importedAt: string | null; dateOnly: boolean; amountVnd: number | null; at: string | null; kind: string | null; status: string | null; reason: string | null; proposalId: string | null; note: string | null; classifiedAt: string | null };
+type Figures = { incomeVnd: number; committedVnd: number; reportedVnd: number; spentVnd: number; unexplainedVnd: number; availableVnd: number; outflows: Outflow[]; statements: Statement[] };
+type Statement = { id: string; sha256: string; periodFrom: string | null; periodTo: string | null; newLines: number; accountMatch: boolean | null; importedAt: string | null };
+type MyFund = Figures & { fundId: string; name: string; accountLastFour: string | null; incomeKnown: boolean; ready: boolean; members: Member[] };
 type Voucher = { id: string; label: string; type: string; size: number; sha256: string; uploadedAt: string | null; withdrawnAt: string | null };
 type Vote = { name: string; decision: string; note: string | null; at: string | null };
 type Proposal = { id: string; fundId: string; fundName: string; role: string; proposer: string; status: string; statusText: string; version: number; contentHash: string;
   recipientName: string; recipientBank: string; recipientAccount: string; purpose: string; amountVnd: string; deadline: string; approvals: number; rejections: number;
-  votes: Vote[]; myVote: string | null; canVote: boolean; canEdit: boolean; canCancel: boolean; canReport: boolean; canAddVoucher: boolean; outflow: { amountVnd: string | null; at: string | null; reason: string | null; checkedAt: string | null; status: string } | null; vouchers: Voucher[]; createdAt: string | null; approvedAt: string | null;
+  votes: Vote[]; myVote: string | null; canVote: boolean; canEdit: boolean; canCancel: boolean; canReport: boolean; canAddVoucher: boolean; outflow: { amountVnd: string | null; at: string | null; dateOnly: boolean; source: 'bank' | 'statement'; reason: string | null; checkedAt: string | null; status: string } | null; vouchers: Voucher[]; createdAt: string | null; approvedAt: string | null;
   reportedAt: string | null; transferDate: string | null; reportNote: string | null; history: { at: string | null; who: string; what: string; version: number | null }[] };
 type Data = { enabled: false } | { enabled: true; groupSize: number; quorum: number; myFunds: MyFund[]; invitations: { fundId: string; fundName: string; ownerName: string }[];
   approverOf: (Figures & { fundId: string; fundName: string; ownerName: string })[]; proposals: Proposal[] };
@@ -18,6 +20,8 @@ type Data = { enabled: false } | { enabled: true; groupSize: number; quorum: num
 const money = (v: number | string) => new Intl.NumberFormat('vi-VN').format(Number(v)) + ' ₫';
 const time = (v: string | null) => v ? new Date(v).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour12: false }) : '—';
 const day = (v: string) => v.split('-').reverse().join('/');
+const when = (v: string | null, dateOnly: boolean) => !v ? '—' : dateOnly ? 'ngày ' + new Date(v).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }) : time(v);
+const SOURCE_TEXT = { bank: 'báo nợ ngân hàng qua SePay', statement: 'sao kê chủ quỹ nộp' };
 const today = () => new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
 const row = { display: 'flex', gap: 10, flexWrap: 'wrap' as const, alignItems: 'center' };
 const ok = { background: '#1d3a30', padding: 12, borderRadius: 10 };
@@ -133,8 +137,8 @@ function ProposalCard({ p, fund, reload }: { p: Proposal; fund?: MyFund; reload:
     <p style={{ margin: 0 }}><small>Thời hạn {day(p.deadline)} · lập bởi {p.proposer} lúc {time(p.createdAt)}</small></p>
     {p.outflow && <p style={{ ...ok, background: p.outflow.reason ? '#3d2a10' : '#1d3a30' }}>{p.outflow.reason
       ? <>Cần giải trình: {p.outflow.reason}. </>
-      : <>Đã đối soát: ngân hàng báo tiền ra {money(p.outflow.amountVnd!)} lúc {time(p.outflow.at)}, khớp số được duyệt. </>}
-      <small>Nguồn: báo nợ ngân hàng qua SePay · phân loại lúc {time(p.outflow.checkedAt)}</small></p>}
+      : <>Đã đối soát: tiền ra {money(p.outflow.amountVnd!)} {p.outflow.dateOnly ? '' : 'lúc '}{when(p.outflow.at, p.outflow.dateOnly)}, khớp số được duyệt. </>}
+      <small>Nguồn: {SOURCE_TEXT[p.outflow.source]} · phân loại lúc {time(p.outflow.checkedAt)}</small></p>}
     {p.status === 'reported' && <p style={ok}>Chủ tài khoản báo đã chuyển ngày {day(p.transferDate!)}{p.reportNote ? ` · ${p.reportNote}` : ''}. Đây là lời khai của người chuyển, chưa được ngân hàng xác nhận độc lập.</p>}
     {p.votes.length > 0 && <ul style={{ margin: '8px 0', paddingLeft: 20 }}>{p.votes.map((v, i) => <li key={i}>{v.name}: {v.decision === 'approve' ? 'Duyệt' : 'Từ chối'}{v.note ? ` · “${v.note}”` : ''} <small>({time(v.at)})</small></li>)}</ul>}
     <VoucherList p={p} reload={reload} />
@@ -204,20 +208,85 @@ function Classify({ o, fundId, proposals, done, cancel }: { o: Outflow; fundId: 
     <button type="button" className={styles.secondary} style={{ marginTop: 0, justifySelf: 'start' }} onClick={cancel}>Quay lại</button>
   </Action>;
 }
-function Outflows({ f, fundId, proposals, reload, canClassify }: { f: Figures; fundId: string; proposals: Proposal[]; reload: (m: string) => void; canClassify: boolean }) {
+type Preview = { accountLastFour: string | null; accountMatch: boolean | null; periodFrom: string | null; periodTo: string | null; incomingCount: number; outCount: number;
+  outTotalVnd: number; newCount: number; newTotalVnd: number; knownCount: number; fromBankCount: number; skippedCount: number; skipped: { line: number; reason: string }[];
+  columns: Record<string, string>; alreadyImportedAt: string | null; newLines: { date: string; time: string | null; amountVnd: number; description: string }[] };
+const COLUMN_TEXT: Record<string, string> = { date: 'Ngày', debit: 'Tiền ra', amount: 'Số tiền', credit: 'Tiền vào', ref: 'Số tham chiếu', description: 'Nội dung' };
+function StatementUpload({ fund, done }: { fund: MyFund; done: (m: string) => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [confirmAccount, setConfirmAccount] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function upload(chosen: File, commit: boolean) {
+    setBusy(true); setError('');
+    try {
+      const response = await fetch('/api/owners/statement', { method: 'POST', body: chosen, headers: { 'Content-Type': 'application/octet-stream',
+        'x-fund-id': encodeURIComponent(fund.fundId), 'x-statement-commit': commit ? 'yes' : 'no', 'x-account-confirmed': confirmAccount ? 'yes' : 'no' } });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || 'Chưa đọc được file. Kiểm tra kết nối rồi thử lại.');
+      if (commit) { setFile(null); setPreview(null); done(`Đã nhập ${result.newCount} khoản tiền ra từ sao kê. Hãy phân loại từng khoản ở danh sách bên dưới.`); }
+      else setPreview(result);
+    } catch (x) { setError(x instanceof Error ? x.message : 'Có lỗi.'); } finally { setBusy(false); }
+  }
+  const p = preview, blocked = !p || !p.newCount || !!p.alreadyImportedAt || (p.accountMatch === false && !confirmAccount);
+  return <div style={{ marginTop: 12 }}>
+    <p style={{ margin: 0 }}>Dùng khi ngân hàng không báo tiền ra qua SePay. Trong app hoặc trang web ngân hàng, mở sao kê tài khoản nhận quỹ, chọn khoảng ngày rồi tải về dạng <strong>Excel (.xlsx)</strong> hoặc <strong>CSV</strong>. Không cần sửa file.</p>
+    <label>Chọn file sao kê (tối đa 2 MB)<input type="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
+      onChange={e => { const f = e.target.files?.[0] ?? null; setFile(f); setPreview(null); setConfirmAccount(false); if (f) void upload(f, false); }} /></label>
+    {busy && <p role="status" style={{ margin: 0 }}>Đang đọc file…</p>}
+    {error && <p role="alert" style={{ color: '#ffb3c1', margin: 0 }}>{error}</p>}
+    {p && <div style={{ borderLeft: '3px solid #70608f', padding: '8px 12px', marginTop: 10, display: 'grid', gap: 8 }}>
+      {p.accountMatch === true && <p style={{ margin: 0 }}>Đúng sao kê của tài khoản nhận quỹ (đuôi {p.accountLastFour}).</p>}
+      {p.accountMatch === false && <p role="alert" style={{ margin: 0, color: '#ffd59a' }}>Không thấy số tài khoản nhận quỹ (đuôi {p.accountLastFour}) trong file. Có thể bạn chọn nhầm sao kê của tài khoản khác.</p>}
+      {p.accountMatch === null && <p style={{ margin: 0 }}>Quỹ chưa có tài khoản nhận tiền nên chưa đối chiếu được số tài khoản trong file.</p>}
+      <p style={{ margin: 0 }}>{p.periodFrom ? <>Từ {day(p.periodFrom)} đến {day(p.periodTo!)}: </> : null}<strong>{p.outCount} khoản tiền ra</strong>, tổng {money(p.outTotalVnd)}. {p.incomingCount} khoản tiền vào được bỏ qua (tiền vào đã lấy từ ngân hàng).</p>
+      <p style={{ margin: 0 }}><strong>Sẽ nhập {p.newCount} khoản mới, tổng {money(p.newTotalVnd)}.</strong>{p.knownCount ? ` ${p.knownCount} khoản đã nhập từ sao kê trước.` : ''}{p.fromBankCount ? ` ${p.fromBankCount} khoản đã có từ báo nợ ngân hàng.` : ''}</p>
+      {p.skippedCount > 0 && <div><p style={{ margin: 0, color: '#ffd59a' }}>{p.skippedCount} dòng không đọc được, sẽ không nhập:</p>
+        <ul style={{ margin: '4px 0', paddingLeft: 20 }}>{p.skipped.map(x => <li key={x.line}>Dòng {x.line}: {x.reason}</li>)}</ul></div>}
+      {p.alreadyImportedAt && <p role="alert" style={{ margin: 0, color: '#ffd59a' }}>File này đã được nhập lúc {time(p.alreadyImportedAt)}.</p>}
+      {p.newLines.length > 0 && <details><summary style={{ cursor: 'pointer', minHeight: 44 }}>Xem các khoản sẽ nhập</summary>
+        <ul style={{ paddingLeft: 20 }}>{p.newLines.map((l, i) => <li key={i}>{day(l.date)}{l.time ? ` ${l.time}` : ''} · <strong>{money(l.amountVnd)}</strong>{l.description ? ` · ${l.description}` : ''}</li>)}</ul>
+        {p.newCount > p.newLines.length && <p>… và {p.newCount - p.newLines.length} khoản nữa.</p>}</details>}
+      <p style={{ margin: 0 }}><small>Hệ thống đọc các cột: {Object.entries(p.columns).map(([k, v]) => `${COLUMN_TEXT[k] ?? k} = “${v}”`).join(' · ')}. Nếu cột sai, đừng nhập và báo cho người quản trị.</small></p>
+      {p.accountMatch === false && <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontWeight: 400 }}><input type="checkbox" checked={confirmAccount} onChange={e => setConfirmAccount(e.target.checked)} />
+        <span>Tôi chắc đây là sao kê của tài khoản nhận quỹ. Nhóm duyệt và trang công khai sẽ thấy cảnh báo “không thấy số tài khoản quỹ trong file”.</span></label>}
+      <p style={{ margin: 0 }}><small>File gốc không được lưu. Hệ thống chỉ giữ các khoản tiền ra (ngày, số tiền, nội dung chỉ bạn thấy) và mã SHA-256 của file để nhóm duyệt kiểm tra. Đã nhập thì không xóa được.</small></p>
+      <div style={row}><button disabled={busy || blocked} onClick={() => file && void upload(file, true)}>{busy ? 'Đang nhập…' : `Nhập ${p.newCount} khoản tiền ra`}</button></div>
+    </div>}
+  </div>;
+}
+function Statements({ list, owner }: { list: Statement[]; owner: boolean }) {
+  if (!list.length) return null;
+  return <details style={{ marginTop: 8 }}><summary style={{ cursor: 'pointer', minHeight: 44 }}>Sao kê đã nhập ({list.length})</summary>
+    {!owner && <p style={{ margin: '4px 0' }}><small>Để chắc chủ quỹ không bỏ bớt dòng, hãy xin file sao kê gốc rồi chọn file đó ở ô kiểm tra bên dưới: mã phải trùng.</small></p>}
+    {list.map(x => <div key={x.id} style={{ borderLeft: '3px solid #70608f', padding: '6px 12px', margin: '6px 0' }}>
+      <p style={{ margin: 0 }}>{x.periodFrom ? `${day(x.periodFrom)} – ${day(x.periodTo!)}` : 'Không rõ khoảng ngày'} · {x.newLines} khoản mới · nhập lúc {time(x.importedAt)}</p>
+      {x.accountMatch === false && <p style={{ margin: 0, color: '#ffd59a' }}>Không thấy số tài khoản quỹ trong file này.</p>}
+      <p style={{ margin: 0 }}><small>SHA-256: <code style={{ overflowWrap: 'anywhere' }}>{x.sha256}</code></small></p>
+      {!owner && <HashCheck expected={x.sha256} label="sao kê" statement />}
+    </div>)}
+  </details>;
+}
+function Outflows({ f, fund, fundId, proposals, reload, canClassify }: { f: Figures; fund?: MyFund; fundId: string; proposals: Proposal[]; reload: (m: string) => void; canClassify: boolean }) {
   const [open, setOpen] = useState('');
   const todo = f.outflows.filter(o => !o.status), done = f.outflows.filter(o => o.status);
+  const amount = (o: Outflow) => o.amountVnd == null ? 'Không rõ số tiền' : money(o.amountVnd);
+  const origin = (o: Outflow) => o.source === 'bank' ? `báo nợ ngân hàng, mã SePay ${o.eventId}` : `sao kê nhập lúc ${time(o.importedAt)}`;
   return <div style={{ marginTop: 12 }}>
-    <h3 style={{ margin: '0 0 6px' }}>Tiền ra theo báo nợ ngân hàng{todo.length ? ` · ${todo.length} khoản chưa phân loại` : ''}</h3>
-    <p style={{ margin: 0 }}><small>Chỉ gồm các khoản ngân hàng đã báo qua SePay. Khoản không được báo sẽ không có ở đây, nên danh sách này chưa chắc đầy đủ.</small></p>
-    {f.outflows.length === 0 && <p>Chưa có khoản tiền ra nào được báo.</p>}
+    <h3 style={{ margin: '0 0 6px' }}>Tiền ra của tài khoản quỹ{todo.length ? ` · ${todo.length} khoản chưa phân loại` : ''}</h3>
+    <p style={{ margin: 0 }}><small>Lấy từ báo nợ ngân hàng qua SePay và từ sao kê chủ quỹ nhập. Khoản không có ở cả hai nguồn sẽ không hiện, nên danh sách này chưa chắc đầy đủ.</small></p>
+    {canClassify && fund && <details style={{ marginTop: 8 }}><summary style={{ cursor: 'pointer', minHeight: 44, fontWeight: 700 }}>Nhập sao kê ngân hàng</summary>
+      <StatementUpload fund={fund} done={reload} /></details>}
+    <Statements list={f.statements} owner={canClassify} />
+    {f.outflows.length === 0 && <p>Chưa có khoản tiền ra nào.</p>}
     {todo.map(o => <div key={o.key} style={{ borderLeft: '3px solid #c79a3a', padding: '8px 12px', margin: '8px 0' }}>
-      <p style={{ margin: 0 }}><strong>{o.amountVnd == null ? 'Không rõ số tiền' : money(o.amountVnd)}</strong> · {time(o.at)} · <small>mã SePay {o.eventId}</small></p>
+      <p style={{ margin: 0 }}><strong>{amount(o)}</strong> · {when(o.at, o.dateOnly)}{o.description ? ` · ${o.description}` : ''}<br /><small>Nguồn: {origin(o)}</small></p>
       {canClassify && (open === o.key ? <Classify o={o} fundId={fundId} proposals={proposals} done={m => { setOpen(''); reload(m); }} cancel={() => setOpen('')} />
         : <button style={{ marginTop: 8 }} onClick={() => setOpen(o.key)}>Phân loại</button>)}
     </div>)}
     {done.length > 0 && <details><summary style={{ cursor: 'pointer', minHeight: 44 }}>Đã phân loại ({done.length})</summary>
-      {done.map(o => <p key={o.key} style={{ margin: '6px 0' }}>{o.amountVnd == null ? 'Không rõ số tiền' : money(o.amountVnd)} · {time(o.at)} · <strong>{o.status === 'reconciled' ? 'Đã đối soát' : o.status === 'not-fund' ? 'Không thuộc quỹ' : 'Cần giải trình'}</strong>{o.reason ? ` (${o.reason})` : ''}<br /><small>Căn cứ: {o.note} · {time(o.classifiedAt)}</small></p>)}
+      {done.map(o => <p key={o.key} style={{ margin: '6px 0' }}>{amount(o)} · {when(o.at, o.dateOnly)}{o.description ? ` · ${o.description}` : ''} · <strong>{o.status === 'reconciled' ? 'Đã đối soát' : o.status === 'not-fund' ? 'Không thuộc quỹ' : 'Cần giải trình'}</strong>{o.reason ? ` (${o.reason})` : ''}<br /><small>Nguồn: {origin(o)} · Căn cứ: {o.note} · {time(o.classifiedAt)}</small></p>)}
     </details>}
   </div>;
 }
@@ -272,7 +341,7 @@ export function Disbursements() {
       <Group fund={f} size={data.groupSize} reload={load} />
       {f.ready && <details style={{ marginTop: 12 }}><summary style={{ cursor: 'pointer', minHeight: 44, fontWeight: 700 }}>Lập đề nghị chi mới</summary>
         <ProposalForm fund={f} onDone={load} /></details>}
-      <Outflows f={f} fundId={f.fundId} proposals={data.proposals} reload={load} canClassify />
+      <Outflows f={f} fund={f} fundId={f.fundId} proposals={data.proposals} reload={load} canClassify />
     </article>)}
 
     {data.approverOf.map(f => <article className={styles.fund} key={'a' + f.fundId}>

@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { FiatError } from './fiat-error';
-import { fundIncomeVnd, fundOutflows } from './live-donations';
+import { fundAccountNumber, fundIncomeVnd, fundOutflows } from './live-donations';
+import { parseStatement } from './statement-file';
 import { cleanVoucher, VOUCHER_EXT, type VoucherType } from './voucher-file';
 
 // Disbursement proposals with a 3-of-5 approval rule. SIMULATION ONLY for now (Duy's decision,
@@ -39,7 +40,7 @@ function database() {
     if (other && resolve(other) === path) throw new FiatError(503, 'Sổ đề nghị chi phải là file riêng.');
   mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
-  const allowed = new Set(['disb_members', 'disb_proposals', 'disb_versions', 'disb_votes', 'disb_log', 'disb_vouchers', 'disb_outflows']);
+  const allowed = new Set(['disb_members', 'disb_proposals', 'disb_versions', 'disb_votes', 'disb_log', 'disb_vouchers', 'disb_outflows', 'disb_statements', 'disb_statement_lines']);
   if (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().some(r => !allowed.has(String(r.name)))) {
     db.close(); throw new FiatError(503, 'Sổ đề nghị chi phải là file riêng.');
   }
@@ -80,6 +81,18 @@ function database() {
       note TEXT NOT NULL, classified_by TEXT NOT NULL, classified_at INTEGER NOT NULL);
     CREATE TRIGGER IF NOT EXISTS disb_outflows_final_u BEFORE UPDATE ON disb_outflows BEGIN SELECT RAISE(ABORT,'outflow classification is final'); END;
     CREATE TRIGGER IF NOT EXISTS disb_outflows_final_d BEFORE DELETE ON disb_outflows BEGIN SELECT RAISE(ABORT,'outflow classification is final'); END;
+    CREATE TABLE IF NOT EXISTS disb_statements (
+      id TEXT PRIMARY KEY, fund_id TEXT NOT NULL, sha256 TEXT NOT NULL, period_from TEXT, period_to TEXT,
+      out_lines INTEGER NOT NULL, new_lines INTEGER NOT NULL, account_match INTEGER, imported_by TEXT NOT NULL, imported_at INTEGER NOT NULL,
+      UNIQUE(fund_id, sha256));
+    CREATE TABLE IF NOT EXISTS disb_statement_lines (
+      event_key TEXT PRIMARY KEY, fund_id TEXT NOT NULL, statement_id TEXT NOT NULL REFERENCES disb_statements(id),
+      ref_hash TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount > 0), event_date TEXT NOT NULL, event_at INTEGER NOT NULL,
+      has_time INTEGER NOT NULL, description TEXT NOT NULL, UNIQUE(fund_id, ref_hash, amount));
+    CREATE TRIGGER IF NOT EXISTS disb_statements_final_u BEFORE UPDATE ON disb_statements BEGIN SELECT RAISE(ABORT,'statements are final'); END;
+    CREATE TRIGGER IF NOT EXISTS disb_statements_final_d BEFORE DELETE ON disb_statements BEGIN SELECT RAISE(ABORT,'statements are final'); END;
+    CREATE TRIGGER IF NOT EXISTS disb_statement_lines_final_u BEFORE UPDATE ON disb_statement_lines BEGIN SELECT RAISE(ABORT,'statements are final'); END;
+    CREATE TRIGGER IF NOT EXISTS disb_statement_lines_final_d BEFORE DELETE ON disb_statement_lines BEGIN SELECT RAISE(ABORT,'statements are final'); END;
     CREATE TRIGGER IF NOT EXISTS disb_log_append_only_u BEFORE UPDATE ON disb_log BEGIN SELECT RAISE(ABORT,'append-only'); END;
     CREATE TRIGGER IF NOT EXISTS disb_log_append_only_d BEFORE DELETE ON disb_log BEGIN SELECT RAISE(ABORT,'append-only'); END;
     CREATE TRIGGER IF NOT EXISTS disb_versions_frozen BEFORE UPDATE ON disb_versions BEGIN SELECT RAISE(ABORT,'versions are immutable'); END;
@@ -358,12 +371,13 @@ export function classifyOutflow(userId: string, input: Record<string, unknown>, 
   const fund = ownFund(userId, input.fundId);
   if (!OUTFLOW_KINDS.includes(String(input.kind))) throw new FiatError(400, 'Hãy chọn cách phân loại khoản tiền ra.');
   const note = text(input.note, 5, 300, 'Hãy ghi căn cứ phân loại, từ 5 đến 300 ký tự, ví dụ: khớp biên lai chuyển khoản lúc 9:05.');
-  const event = fundOutflows(fund.id).find(e => e.key === input.key);
-  if (!event) throw new FiatError(404, 'Không tìm thấy khoản tiền ra của quỹ này.');
-  if (input.kind !== 'not-fund' && (event.amountVnd == null || event.amountVnd <= 0)) throw new FiatError(409, 'Khoản này thiếu số tiền nên chưa thể tính vào chi của quỹ.');
   const db = database();
   try {
     return tx(db, () => {
+      const event = outflowsOf(db, fund.id, true).find(e => e.key === input.key);
+      if (!event) throw new FiatError(404, 'Không tìm thấy khoản tiền ra của quỹ này.');
+      if (input.kind !== 'not-fund' && (event.amountVnd == null || event.amountVnd <= 0)) throw new FiatError(409, 'Khoản này thiếu số tiền nên chưa thể tính vào chi của quỹ.');
+      const at = event.atMs;
       if (db.prepare('SELECT 1 FROM disb_outflows WHERE event_key=?').get(event.key)) throw new FiatError(409, 'Khoản tiền ra này đã được phân loại.');
       let proposalId: string | null = null, status = input.kind === 'not-fund' ? 'not-fund' : 'needs_explanation';
       let reason: string | null = input.kind === 'unexplained' ? 'Tiền ra của quỹ chưa gắn với đề nghị chi nào' : null;
@@ -373,32 +387,103 @@ export function classifyOutflow(userId: string, input: Record<string, unknown>, 
         if (p.status !== 'reported') throw new FiatError(409, 'Chỉ khớp được với đề nghị đã đủ duyệt, đã báo chi và chưa gắn khoản tiền ra nào.');
         const approved = Number(db.prepare('SELECT amount FROM disb_versions WHERE proposal_id=? AND version=?').get(p.id, p.version)?.amount);
         proposalId = String(p.id);
-        if (event.at < Number(p.approved_at)) reason = 'Tiền ra trước khi đề nghị đủ 3 người duyệt';
+        // A statement line may carry only a date: then only a day before approval counts as early.
+        if (event.dateOnly ? vnDate(at) < vnDate(Number(p.approved_at)) : at < Number(p.approved_at)) reason = 'Tiền ra trước khi đề nghị đủ 3 người duyệt';
         else if (event.amountVnd !== approved) reason = `Số tiền ra (${new Intl.NumberFormat('vi-VN').format(event.amountVnd!)} ₫) khác số được duyệt (${new Intl.NumberFormat('vi-VN').format(approved)} ₫)`;
         status = reason ? 'needs_explanation' : 'reconciled';
         db.prepare("UPDATE disb_proposals SET status=?, updated_at=? WHERE id=? AND status='reported'").run(status, now, p.id);
         log(db, fund.id, proposalId, userId, reason ? 'outflow_mismatch' : 'outflow_matched', Number(p.version), now);
       } else log(db, fund.id, null, userId, input.kind === 'unexplained' ? 'outflow_unexplained' : 'outflow_not_fund', null, now);
       db.prepare('INSERT INTO disb_outflows VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-        .run(event.key, fund.id, event.amountVnd, event.at, String(input.kind), proposalId, status, reason, note, userId, now);
+        .run(event.key, fund.id, event.amountVnd, at, String(input.kind), proposalId, status, reason, note, userId, now);
       return { ok: true, status, statusText: STATUS_TEXT[status] ?? 'Không thuộc quỹ', reason };
     });
   } finally { db.close(); }
 }
 function matchesOf(db: DatabaseSync, proposalIds: string[]) {
-  if (!proposalIds.length) return new Map<string, { amountVnd: string | null; at: string | null; reason: string | null; checkedAt: string | null; status: string }>();
-  return new Map(db.prepare(`SELECT * FROM disb_outflows WHERE proposal_id IN (${proposalIds.map(() => '?').join(',')})`).all(...proposalIds)
-    .map(r => [String(r.proposal_id), { amountVnd: r.amount == null ? null : String(r.amount), at: iso(r.event_at), reason: r.reason == null ? null : String(r.reason),
-      checkedAt: iso(r.classified_at), status: String(r.status) }]));
+  type Match = { amountVnd: string | null; at: string | null; dateOnly: boolean; source: 'bank' | 'statement'; reason: string | null; checkedAt: string | null; status: string };
+  if (!proposalIds.length) return new Map<string, Match>();
+  return new Map(db.prepare(`SELECT o.*, l.has_time FROM disb_outflows o LEFT JOIN disb_statement_lines l ON l.event_key=o.event_key
+      WHERE o.proposal_id IN (${proposalIds.map(() => '?').join(',')})`).all(...proposalIds)
+    .map(r => [String(r.proposal_id), { amountVnd: r.amount == null ? null : String(r.amount), at: iso(r.event_at), dateOnly: r.has_time === 0,
+      source: String(r.event_key).startsWith('S:') ? 'statement' : 'bank', reason: r.reason == null ? null : String(r.reason),
+      checkedAt: iso(r.classified_at), status: String(r.status) } as Match]));
 }
-function outflowsOf(db: DatabaseSync, fundId: string) {
+// Outflows from both sources: bank "out" notifications (SePay) and statement lines the owner
+// imported. The same transfer from both sources (same bank reference and amount) is listed once:
+// the bank notification is preferred unless the statement line was already classified.
+// Statement descriptions can name private payees, so only the owner sees them.
+function outflowsOf(db: DatabaseSync, fundId: string, forOwner = false) {
   const classified = new Map(db.prepare('SELECT * FROM disb_outflows WHERE fund_id=?').all(fundId).map(r => [String(r.event_key), r]));
-  return fundOutflows(fundId).map(e => {
+  const lines = db.prepare(`SELECT l.*, s.imported_at FROM disb_statement_lines l JOIN disb_statements s ON s.id=l.statement_id
+    WHERE l.fund_id=? ORDER BY l.event_at DESC LIMIT 2000`).all(fundId);
+  const bank = fundOutflows(fundId);
+  const pair = (refHash: unknown, amount: unknown) => `${refHash}|${amount}`;
+  const lineByPair = new Map(lines.map(l => [pair(l.ref_hash, l.amount), l]));
+  const bankPairs = new Set(bank.map(e => pair(e.refHash, e.amountVnd)));
+  const items = [
+    ...bank.filter(e => { const l = lineByPair.get(pair(e.refHash, e.amountVnd)); return !l || classified.has(e.key) || !classified.has(String(l.event_key)); })
+      .map(e => ({ key: e.key, source: 'bank' as const, eventId: e.eventId as string | null, amountVnd: e.amountVnd, atMs: e.at, dateOnly: false, description: null as string | null, importedAt: null as string | null })),
+    ...lines.filter(l => !bankPairs.has(pair(l.ref_hash, l.amount)) || classified.has(String(l.event_key)))
+      .map(l => ({ key: String(l.event_key), source: 'statement' as const, eventId: null, amountVnd: Number(l.amount), atMs: Number(l.event_at), dateOnly: l.has_time === 0,
+        description: forOwner ? String(l.description) : null, importedAt: iso(l.imported_at) })),
+  ].sort((x, y) => y.atMs - x.atMs);
+  return items.map(e => {
     const c = classified.get(e.key);
-    return { key: e.key, eventId: e.eventId, amountVnd: e.amountVnd, at: iso(e.at), kind: c ? String(c.kind) : null, status: c ? String(c.status) : null,
+    return { ...e, at: iso(e.atMs), kind: c ? String(c.kind) : null, status: c ? String(c.status) : null,
       reason: c?.reason == null ? null : String(c.reason), proposalId: c?.proposal_id == null ? null : String(c.proposal_id),
       note: c ? String(c.note) : null, classifiedAt: c ? iso(c.classified_at) : null };
   });
+}
+
+// ---- Bank statements uploaded by the fund owner, for accounts whose bank connection does not
+// report outgoing money. The owner supplied the file, so pages say so; only outgoing lines are
+// kept (date, amount, hashed reference, description for the owner), plus the file's SHA-256 so
+// an approver given the original file can check it is the one imported. The file is not stored.
+export function importStatement(userId: string, input: { fundId: unknown; bytes: Buffer; commit: boolean; confirmAccount?: boolean }, now = Date.now()) {
+  const fund = ownFund(userId, input.fundId);
+  const parsed = parseStatement(input.bytes);
+  const sha256 = hash256(input.bytes), account = fundAccountNumber(fund.id);
+  const accountMatch = account ? parsed.numbersBeforeHeader.some(n => n.includes(account)) : null;
+  const today = vnDate(now), skipped = [...parsed.skipped];
+  const lines = parsed.lines.filter(l => l.date <= today || (skipped.push({ line: l.line, reason: 'Ngày giao dịch sau hôm nay' }), false));
+  if (!lines.length && !parsed.incoming) throw new FiatError(400, 'Không thấy giao dịch nào trong file. Hãy kiểm tra lại khoảng ngày khi tải sao kê.');
+  const db = database();
+  try {
+    return tx(db, () => {
+      const previous = db.prepare('SELECT imported_at FROM disb_statements WHERE fund_id=? AND sha256=?').get(fund.id, sha256);
+      const bankPairs = new Set(fundOutflows(fund.id).map(e => `${e.refHash}|${e.amountVnd}`));
+      const known = db.prepare('SELECT 1 FROM disb_statement_lines WHERE fund_id=? AND ref_hash=? AND amount=?');
+      const rows = lines.map(l => {
+        const refHash = hash(l.ref);
+        const state = known.get(fund.id, refHash, l.amount) ? 'known' : bankPairs.has(`${refHash}|${l.amount}`) ? 'bank' : 'new';
+        return { ...l, refHash, state, key: 'S:' + hash(`${fund.id}|${refHash}|${l.amount}`).slice(0, 32),
+          at: Date.parse(`${l.date}T${l.time ?? '00:00:00'}+07:00`) };
+      });
+      const fresh = rows.filter(r => r.state === 'new'), sum = (x: typeof rows) => x.reduce((n, r) => n + r.amount, 0);
+      const summary = { sha256, accountLastFour: account ? account.slice(-4) : null, accountMatch, periodFrom: parsed.periodFrom, periodTo: parsed.periodTo,
+        incomingCount: parsed.incoming, outCount: rows.length, outTotalVnd: sum(rows), newCount: fresh.length, newTotalVnd: sum(fresh),
+        knownCount: rows.filter(r => r.state === 'known').length, fromBankCount: rows.filter(r => r.state === 'bank').length,
+        skippedCount: skipped.length, skipped: skipped.slice(0, 20), columns: parsed.columns, alreadyImportedAt: previous ? iso(previous.imported_at) : null,
+        newLines: fresh.slice(0, 100).map(r => ({ date: r.date, time: r.time, amountVnd: r.amount, description: r.description })) };
+      if (!input.commit) return { ...summary, saved: false };
+      if (previous) throw new FiatError(409, `File sao kê này đã được nhập lúc ${new Date(Number(previous.imported_at)).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}.`);
+      if (!fresh.length) throw new FiatError(409, 'File này không có khoản tiền ra mới: các khoản đều đã có từ lần nhập trước hoặc từ báo nợ ngân hàng.');
+      if (accountMatch === false && !input.confirmAccount) throw new FiatError(409, 'Không thấy số tài khoản nhận quỹ trong file. Hãy kiểm tra lại file, hoặc xác nhận đây đúng là sao kê của tài khoản quỹ.');
+      const id = 'SK' + randomBytes(8).toString('hex').toUpperCase();
+      db.prepare('INSERT INTO disb_statements VALUES (?,?,?,?,?,?,?,?,?,?)').run(id, fund.id, sha256, parsed.periodFrom, parsed.periodTo, rows.length, fresh.length,
+        accountMatch == null ? null : Number(accountMatch), userId, now);
+      const insert = db.prepare('INSERT INTO disb_statement_lines VALUES (?,?,?,?,?,?,?,?,?)');
+      for (const r of fresh) insert.run(r.key, fund.id, id, r.refHash, r.amount, r.date, r.at, r.time ? 1 : 0, r.description);
+      log(db, fund.id, null, userId, 'statement_imported', null, now);
+      return { ...summary, saved: true, statementId: id };
+    });
+  } finally { db.close(); }
+}
+function statementsOf(db: DatabaseSync, fundId: string) {
+  return db.prepare('SELECT * FROM disb_statements WHERE fund_id=? ORDER BY imported_at DESC LIMIT 100').all(fundId).map(r => ({
+    id: String(r.id), sha256: String(r.sha256), periodFrom: r.period_from == null ? null : String(r.period_from), periodTo: r.period_to == null ? null : String(r.period_to),
+    newLines: Number(r.new_lines), accountMatch: r.account_match == null ? null : r.account_match === 1, importedAt: iso(r.imported_at) }));
 }
 
 // ---- Vouchers: redacted evidence of a reported transfer. Stored outside the database and the
@@ -482,7 +567,7 @@ const iso = (ms: unknown) => (ms == null ? null : new Date(Number(ms)).toISOStri
 const LOG_TEXT: Record<string, string> = {
   created: 'Lập đề nghị', edited: 'Sửa nội dung (các lượt duyệt cũ không còn hiệu lực)', approved_vote: 'Duyệt', rejected_vote: 'Từ chối',
   quorum_reached: 'Đủ 3 người duyệt', rejected: 'Bị từ chối (không còn đủ người để duyệt)', cancelled: 'Hủy đề nghị', expired: 'Quá thời hạn',
-  reported: 'Chủ tài khoản báo đã chuyển', outflow_matched: 'Khớp với báo nợ ngân hàng', outflow_unexplained: 'Tiền ra chưa có đề nghị chi', outflow_not_fund: 'Tiền ra không thuộc quỹ', outflow_mismatch: 'Gắn với báo nợ ngân hàng nhưng cần giải trình', voucher_added: 'Đăng chứng từ', voucher_withdrawn: 'Gỡ chứng từ khỏi trang công khai',
+  reported: 'Chủ tài khoản báo đã chuyển', outflow_matched: 'Khớp với báo nợ ngân hàng', outflow_unexplained: 'Tiền ra chưa có đề nghị chi', outflow_not_fund: 'Tiền ra không thuộc quỹ', outflow_mismatch: 'Gắn với báo nợ ngân hàng nhưng cần giải trình', voucher_added: 'Đăng chứng từ', voucher_withdrawn: 'Gỡ chứng từ khỏi trang công khai', statement_imported: 'Nhập sao kê ngân hàng',
 };
 export function disbursementOverview(userId: string, now = Date.now()) {
   if (!disbursementEnabled()) return { enabled: false as const };
@@ -510,7 +595,8 @@ export function disbursementOverview(userId: string, now = Date.now()) {
       enabled: true as const, simulation: true as const, groupSize: GROUP_SIZE, quorum: QUORUM,
       myFunds: mine.map(f => {
         const list = members.filter(m => m.fund_id === f.id);
-        return { fundId: f.id, name: f.name, ...money(db, f.id), incomeKnown: fundIncomeVnd(f.id) !== null, outflows: outflowsOf(db, f.id),
+        return { fundId: f.id, name: f.name, ...money(db, f.id), incomeKnown: fundIncomeVnd(f.id) !== null, outflows: outflowsOf(db, f.id, true), statements: statementsOf(db, f.id),
+          accountLastFour: fundAccountNumber(f.id)?.slice(-4) ?? null,
           ready: list.filter(m => m.status === 'active').length >= GROUP_SIZE,
           members: list.map(m => ({ userId: String(m.user_id), username: people.get(String(m.user_id))?.username ?? '?', name: person(String(m.user_id)), status: String(m.status) })) };
       }),
@@ -519,7 +605,7 @@ export function disbursementOverview(userId: string, now = Date.now()) {
         return { fundId: String(m.fund_id), fundName: f?.name ?? 'Quỹ', ownerName: f ? person(f.ownerId) : '' };
       }),
       // Approvers oversee the fund: they see its figures and every outflow, including "không thuộc quỹ".
-      approverOf: [...activeIn].map(id => ({ fundId: id, fundName: funds.get(id)?.name ?? 'Quỹ', ownerName: person(funds.get(id)?.ownerId ?? ''), ...money(db, id), outflows: outflowsOf(db, id) })),
+      approverOf: [...activeIn].map(id => ({ fundId: id, fundName: funds.get(id)?.name ?? 'Quỹ', ownerName: person(funds.get(id)?.ownerId ?? ''), ...money(db, id), outflows: outflowsOf(db, id), statements: statementsOf(db, id) })),
       proposals: rows.map(r => {
         const own = r.proposer_id === userId, isOwner = funds.get(String(r.fund_id))?.ownerId === userId;
         const current = votes.filter(v => v.proposal_id === r.id && v.version === r.version);
@@ -566,14 +652,15 @@ export function publicDisbursements(now = Date.now()) {
       funds: fundIds.map(id => {
         const m = money(db, id), o = outflowsOf(db, id);
         return { fundName: names.get(id)?.name ?? 'Quỹ', spentVnd: String(m.spentVnd), unexplainedVnd: String(m.unexplainedVnd), committedVnd: String(m.committedVnd + m.reportedVnd),
-          unexplained: o.filter(x => x.status === 'needs_explanation' && !x.proposalId).map(x => ({ amountVnd: String(x.amountVnd), at: x.at, reason: x.reason })),
-          notFundCount: o.filter(x => x.status === 'not-fund').length, unclassifiedCount: o.filter(x => !x.status).length };
+          unexplained: o.filter(x => x.status === 'needs_explanation' && !x.proposalId).map(x => ({ amountVnd: String(x.amountVnd), at: x.at, dateOnly: x.dateOnly, source: x.source, reason: x.reason })),
+          notFundCount: o.filter(x => x.status === 'not-fund').length, unclassifiedCount: o.filter(x => !x.status).length,
+          statements: statementsOf(db, id).map(({ periodFrom, periodTo, importedAt, accountMatch, newLines }) => ({ periodFrom, periodTo, importedAt, accountMatch, newLines })) };
       }),
       proposals: rows.map(r => ({ id: String(r.id).slice(0, 8), fundName: funds.get(String(r.fund_id))?.name ?? 'Quỹ', status: String(r.status), statusText: STATUS_TEXT[String(r.status)],
         version: Number(r.version), recipientName: String(r.recipient_name), accountLastFour: String(r.recipient_account).slice(-4), purpose: String(r.purpose),
         amountVnd: String(r.amount), deadline: String(r.deadline), approvals: Number(r.approvals), createdAt: iso(r.created_at), approvedAt: iso(r.approved_at),
         transferDate: r.transfer_date == null ? null : String(r.transfer_date),
-        outflow: (({ amountVnd, at, reason, checkedAt }) => ({ amountVnd, at, reason, checkedAt }))(matched.get(String(r.id)) ?? { amountVnd: null, at: null, reason: null, checkedAt: null }),
+        outflow: (({ amountVnd, at, dateOnly, source, reason, checkedAt }) => ({ amountVnd, at, dateOnly, source, reason, checkedAt }))(matched.get(String(r.id)) ?? { amountVnd: null, at: null, dateOnly: false, source: null, reason: null, checkedAt: null }),
         vouchers: vouchers.filter(v => v.proposalId === r.id).map(v => ({ id: v.id, label: v.label, type: v.type, size: v.size, sha256: v.sha256, uploadedAt: v.uploadedAt, withdrawnAt: v.withdrawnAt })) })),
     };
   } finally { db.close(); }

@@ -93,7 +93,7 @@ Luồng mong muốn là chọn quỹ → bấm Ủng hộ → thấy QR → nh�
 | Đã đối soát | Có giao dịch tiền ra khớp đề nghị. Hiển thị nguồn và thời điểm kiểm tra. |
 | Cần giải trình | Có tiền ra chưa khớp đề nghị, sai số tiền hoặc thiếu căn cứ. Không tự hợp thức hóa. |
 
-> **Tiến độ 30/12/2026, bước A (mô phỏng, chưa lên Azure):** đề nghị chi và duyệt 3/5 chạy cục bộ bằng dữ liệu giả, tắt cứng ở `public-draft`. Bước B (chứng từ đã che kèm SHA-256, cũng chỉ mô phỏng) đã có. Bước C (khớp tiền ra theo báo nợ với đề nghị, “Đã đối soát” hoặc “Cần giải trình”, chỉ mô phỏng) đã có. Chi tiết và phần còn thiếu ở [vnd-disbursement-next.md](vnd-disbursement-next.md).
+> **Tiến độ 30/12/2026, bước A (mô phỏng, chưa lên Azure):** đề nghị chi và duyệt 3/5 chạy cục bộ bằng dữ liệu giả, tắt cứng ở `public-draft`. Bước B (chứng từ đã che kèm SHA-256, cũng chỉ mô phỏng) đã có. Bước C (khớp tiền ra theo báo nợ với đề nghị, “Đã đối soát” hoặc “Cần giải trình”, chỉ mô phỏng) đã có. Nhập sao kê BIDV dạng .xlsx hoặc CSV, dùng khi SePay không báo tiền ra (chỉ mô phỏng), đã có. Chi tiết và phần còn thiếu ở [vnd-disbursement-next.md](vnd-disbursement-next.md).
 
 - [ ] Kiểm tra quyền đọc tiền ra của chính kết nối BIDV đang dùng. Nếu chưa hỗ trợ, thiết kế nhập sao kê có kiểm tra trùng, người rà soát, khoảng thời gian bao phủ và nhãn thủ công. Không tuyên bố phát hiện mọi khoản chi khi dữ liệu chưa đầy đủ.
 - [ ] Phân biệt việc tiền đã rời tài khoản với việc chi được phê duyệt. Khi đã xác minh tiền ra thuộc quỹ, phản ánh nó vào sổ đúng một lần kể cả khi cần giải trình. Công khai riêng khoản chưa giải trình, tránh trừ hai lần sau khi khớp đề nghị.

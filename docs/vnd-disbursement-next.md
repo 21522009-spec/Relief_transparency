@@ -35,7 +35,21 @@ Trên Azure, trang `/disbursements` vẫn chỉ giải thích trạng thái ch�
 - Số liệu: đề nghị đã báo chi giữ chỗ bằng số được duyệt cho đến khi khớp; sau đó dùng số tiền ra thật thay vào, nên không bị trừ hai lần. Tiền ra cần giải trình cũng trừ đúng một lần. Còn có thể đề nghị = đã nhận − đang chờ/đã duyệt − đã báo chi chưa khớp − đã chi theo báo nợ.
 - Trang công khai `/disbursements` hiện cho mỗi quỹ: đã chi theo báo nợ, phần cần giải trình, số khoản không thuộc quỹ và chưa phân loại; với mỗi đề nghị: kết quả đối chiếu, nguồn và thời điểm kiểm tra. Không hiện căn cứ, mã SePay hay số tiền của khoản không thuộc quỹ. Trang quỹ `/funds/<mã>` vẫn ghi “Chưa đủ dữ liệu đối soát chi”.
 - Phân loại và trạng thái không sửa hay xóa được (trigger). Sửa sai cần một bước bổ sung chưa làm.
-- Chưa làm: sửa sai phân loại bằng bản ghi bổ sung, một khoản chi chia nhiều lần chuyển, đổi thành viên nhóm, xác minh danh tính 5 người duyệt, kiểm tra quyền đọc tiền ra của kết nối BIDV.
+- Chưa làm: sửa sai phân loại bằng bản ghi bổ sung, một khoản chi chia nhiều lần chuyển, đổi thành viên nhóm, xác minh danh tính 5 người duyệt.
+
+**Cập nhật 30/12/2026, kiểm tra trên Azure:** sổ thật chỉ có 2 khoản tiền vào. Duy chuyển thử một khoản ra, nhưng sau 8 phút SePay vẫn không hiện khoản đó. Nhiều khả năng kết nối BIDV qua tài khoản ảo (VA) chỉ thấy tiền vào; điều này chưa được SePay xác nhận.
+
+**Cập nhật 30/12/2026, nhập sao kê ngân hàng, chỉ mô phỏng** (`statement-file.ts`, `importStatement` trong `disbursement-store.ts`, test `statement.test.ts`).
+- Chủ quỹ tải sao kê dạng Excel (.xlsx) hoặc CSV, tối đa 2 MB. Không cần thư viện ngoài: file .xlsx được giải nén trong giới hạn 24 MB. Từ chối .xls cũ, PDF và CSV không phải UTF-8, kèm hướng dẫn lưu lại.
+- Cột được nhận theo tên (ngày giao dịch, số tiền ghi nợ hoặc số tiền có dấu âm, số tham chiếu, mô tả), không theo vị trí. Bắt buộc có cột số tham chiếu để chống nhập trùng.
+- Các dòng bị bỏ qua và liệt kê lý do: thiếu số tham chiếu, số tiền có phần lẻ, trùng trong file, ngày sau hôm nay, dòng bị lệch cột (ví dụ `120,000` không có ngoặc kép). Hệ thống không đoán.
+- Luôn xem trước rồi mới lưu: hiện đúng tài khoản hay không, khoảng ngày, số khoản và tổng tiền ra, số khoản mới, số khoản đã nhập trước, số khoản đã có từ báo nợ, và tên các cột đã đọc.
+- Nếu không thấy số tài khoản nhận quỹ ở phần đầu file, phải xác nhận thêm; cảnh báo được ghi lại và hiện cho nhóm duyệt và trên trang công khai.
+- Chỉ lưu dòng tiền ra: ngày (có giờ nếu file có), số tiền, SHA-256 của số tham chiếu, và nội dung (chỉ chủ quỹ thấy). File gốc không lưu, chỉ lưu SHA-256 của file. Người duyệt dùng ô kiểm tra ngay trên máy để so file gốc chủ quỹ gửi.
+- Chống trùng: cùng số tham chiếu và số tiền chỉ được nhập một lần cho mỗi quỹ. Nếu đã có báo nợ SePay với cùng số tham chiếu và số tiền thì bỏ qua dòng sao kê. Một file đã nhập thì không nhập lại được. Chưa chắc SePay `referenceCode` có trùng với số tham chiếu trên sao kê BIDV hay không; nếu khác, một khoản có thể hiện hai lần.
+- Dòng sao kê đi vào cùng bước phân loại của bước C. Nếu dòng chỉ có ngày thì chỉ tính là “chi trước khi đủ duyệt” khi ngày đó trước ngày đủ duyệt. Trang công khai ghi nguồn “sao kê chủ quỹ nộp” và các khoảng ngày đã nộp.
+- Sao kê và các dòng không sửa, không xóa được (trigger).
+- Giới hạn: sao kê do chủ quỹ tự tải lên nên có thể bị bỏ bớt dòng. Mã SHA-256 chỉ chứng minh đó đúng là file đã nhập, không chứng minh file là bản gốc từ ngân hàng. Chưa thử với file sao kê BIDV thật; khi thử, chỉ dùng trên máy cục bộ, không đưa file vào Git hay tài liệu.
 
 ## Điều kiện trước khi mở
 
