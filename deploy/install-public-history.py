@@ -1,4 +1,4 @@
-"""Publish per-fund public income history and website receipts (schema v1 of the live ledger).
+"""Publish public fund history, website receipts and open-amount QR (live ledger schema v2).
 
 Run on the VM with sudo AFTER building with OWNER_PORTAL_MODE=public-draft:
     sudo python3 install-public-history.py <source checkout with apps/web/.next> <release name>
@@ -9,9 +9,10 @@ What it does, in order:
   2. Allows GET /funds/<uuid>, /receipts/PG..., /api/live/public/funds/<uuid>, /api/live/public/receipts/PG...
      in the Nginx method/URI allowlist. Nothing else is opened.
   3. Switches /srv/relief/current to the new release and restarts relief-test.
-On any failure it restores the Nginx config and the previous release. The app itself migrates the ledger
-on first access (adds two nullable columns; writes <ledger>.pre-v1.bak). The previous release keeps working
-on the migrated ledger, so a rollback does not need the database restored and loses no new payments.
+The app migrates the ledger on first access (writes <ledger>.pre-v1.bak / .pre-v2.bak). Releases from before
+v2 cannot record bank notifications on a v2 ledger. So on failure the script restores Nginx and switches back
+ONLY while the ledger is still below v2; otherwise it keeps the new release and stops for a manual decision.
+Never restore a backup over the ledger if notifications arrived after it was taken.
 """
 from pathlib import Path
 import grp, os, re, shutil, sqlite3, subprocess, sys
@@ -64,6 +65,12 @@ run('chown', '-R', 'root:root', str(release))
 (release / 'apps/web/.next/cache').mkdir(parents=True, exist_ok=True)
 run('chown', '-R', 'relief:relief', str(release / 'apps/web/.next/cache'))
 
+def ledger_version():
+    if not ledger.exists(): return 0
+    db = sqlite3.connect(f'file:{ledger}?mode=ro', uri=True)
+    try: return db.execute('PRAGMA user_version').fetchone()[0]
+    finally: db.close()
+
 def switch(target):
     temp = Path('/srv/relief/history-swap')
     assert not temp.exists() and not temp.is_symlink()
@@ -77,6 +84,10 @@ try:
     run('systemctl', 'reload', 'nginx')
 except Exception:
     shutil.copy2(backup, config)
+    if ledger_version() >= 2:
+        run('nginx', '-t'); run('systemctl', 'reload', 'nginx')
+        print('Ledger already migrated to v2: kept the new release, restored Nginx only. Investigate before any rollback.')
+        raise
     if current.resolve() != previous: switch(previous)
     run('systemctl', 'restart', 'relief-test')
     run('nginx', '-t'); run('systemctl', 'reload', 'nginx')

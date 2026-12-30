@@ -63,6 +63,8 @@ Luồng mong muốn là chọn quỹ → bấm Ủng hộ → thấy QR → nh�
 - [ ] Phân biệt gửi lại cùng sự kiện với hai giao dịch thật khác nhau dùng cùng mã. Lưu khoản thứ hai để đối soát nếu chưa thể phân bổ. Không bỏ qua tiền đến muộn, sai mã hoặc không rõ quỹ. Không tự cộng khi chưa xác định được nguồn.
 - [ ] Kiểm thử mất mạng, tải lại, trùng sự kiện, hai khoản khác nhau, sai VA, quá hạn và trường hợp app sửa nội dung. Chỉ nói đã kiểm chứng tiền thật sau khi đối chiếu cả báo có, sổ và giao diện.
 
+> **Tiến độ 30/12/2026, nhánh `feat/public-fund-history`, mới kiểm tra cục bộ bằng dữ liệu giả, chưa lên Azure, chưa thử với app ngân hàng thật.** QR mới không có `amount` (theo tài liệu SePay, người chuyển tự nhập), hạn 24 giờ, có nút tải ảnh QR và chép thông tin để nhập tay. Sổ schema v2: `amount_mode` fixed/open, `live_events` lưu số tiền và chiều tiền của mọi báo có; QR cũ giữ quy tắc khớp đúng số tiền. Mã nội dung nhận cả chữ thường, hai mã trong một giao dịch thì không đoán. Khoản thứ hai cùng mã, sai VA, đến muộn được lưu kèm số tiền nhưng không cộng. Tiền ra ghi `outgoing`. Test: `live-open-amount.test.ts`. Còn thiếu: màn hình để chủ quỹ đối soát các khoản chưa khớp (thuộc Ưu tiên 3); Duy cần quét thử một QR không có số tiền bằng app ngân hàng thật trước khi công bố.
+
 ### Ưu tiên 3 — Ba trang dễ dùng trên điện thoại
 
 | Trang đề xuất | Nội dung chính |

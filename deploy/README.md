@@ -43,17 +43,22 @@ The harness needs nginx, openssl, Node, and free local ports18443/13100.
 9. Request approval for public ingress, then configure only80/443 as required.
    Never open3100/8545. Do not replace the working SePay webhook yet.
 
-## Public fund history (live ledger schema v1)
+## Public fund history and open-amount QR (live ledger schema v2)
 
 `install-public-history.py <source> <release>` opens exactly four GET routes:
 `/funds/<fund uuid>`, `/receipts/PG<16 hex>` and the matching
 `/api/live/public/...` JSON. Build with `OWNER_PORTAL_MODE=public-draft`.
-The script takes a sqlite3 online backup of `live-donations.sqlite` first; the
-app then adds two nullable columns (`receipt_id`, `received_amount`), sets
-`PRAGMA user_version=1` and keeps `live-donations.sqlite.pre-v1.bak`. No table
-is added and `live_events` is unchanged, so the previous release still runs on
-the migrated ledger: roll back by switching `/srv/relief/current`, not by
-restoring the database (that would drop payments received in between).
+The script takes a sqlite3 online backup of `live-donations.sqlite` first. On
+first access the app migrates the ledger and keeps `.pre-v1.bak` / `.pre-v2.bak`:
+v1 adds `receipt_id` and `received_amount`; v2 lets `live_orders.amount` be NULL
+for open-amount QR (`amount_mode='open'`) and stores `amount`/`direction` for
+every notification in `live_events`. No table is added.
+Rollback: releases before v2 insert events positionally and FAIL on a v2 ledger.
+Roll back only to a v2-aware release. Restoring a backup is acceptable only if
+`SELECT MAX(created_at) FROM live_events` shows nothing newer than the backup.
+Old fixed-amount QR codes still valid at deploy time keep the exact-amount rule.
+Before announcing open-amount QR, scan one with the banking app used for the
+demo and confirm it asks for the amount and keeps the transfer content.
 After deploying, check from a logged-out browser: the fund page total equals
 `SELECT SUM(received_amount) FROM live_orders WHERE fund_id=? AND status='confirmed'`,
 a pending request is not counted, and `/api/live/public/receipts/RF...` is 404.

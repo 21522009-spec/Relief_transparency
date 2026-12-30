@@ -63,27 +63,34 @@ function database() {
   try { migrate(db, path); } catch (error) { db.close(); throw error; }
   return db;
 }
-// Schema v1 only ADDS nullable columns to live_orders and indexes. No new tables and no
-// change to live_events, so an older release (explicit-column INSERT into live_orders,
-// positional INSERT into live_events, table allowlist) keeps working after a rollback.
-export const LIVE_SCHEMA_VERSION = 1;
+// v1: nullable receipt_id/received_amount on live_orders.
+// v2: live_orders.amount may be NULL for open-amount requests (amount_mode='open'), and
+//     live_events keeps the amount and direction of EVERY notification. No new tables.
+//     The release before v1 inserts into live_events positionally, so it cannot run on a
+//     v2 ledger: roll back to a v2-aware release, or restore the .pre-v2 backup only if no
+//     notification arrived since (see deploy/README.md).
+export const LIVE_SCHEMA_VERSION = 2;
+const ledgerRows = (db: DatabaseSync) => Number(db.prepare('SELECT (SELECT COUNT(*) FROM live_orders) + (SELECT COUNT(*) FROM live_events) n').get()?.n);
+function backupBefore(db: DatabaseSync, path: string, version: number) {
+  if (ledgerRows(db) === 0) return;
+  // Keep a verified copy of the ledger next to it before altering anything.
+  const backup = `${path}.pre-v${version}.bak`;
+  if (!existsSync(backup)) db.exec(`VACUUM INTO '${backup.replace(/'/g, "''")}'`);
+  const copy = new DatabaseSync(backup, { readOnly: true });
+  try {
+    if (copy.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok' || ledgerRows(copy) < 1) throw new FiatError(503, 'Không sao lưu được sổ nhận tiền thật.');
+  } finally { copy.close(); }
+}
+function inTransaction(db: DatabaseSync, work: () => void) {
+  db.exec('BEGIN IMMEDIATE');
+  try { work(); db.exec('COMMIT'); } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
+}
 const newReceiptId = () => 'PG' + randomBytes(8).toString('hex').toUpperCase();
 function migrate(db: DatabaseSync, path: string) {
   const version = () => Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
   if (version() > LIVE_SCHEMA_VERSION) throw new FiatError(503, 'Sổ nhận tiền thật mới hơn phiên bản này.');
   if (version() < 1) {
-    const rows = () => Number(db.prepare('SELECT (SELECT COUNT(*) FROM live_orders) + (SELECT COUNT(*) FROM live_events) n').get()?.n);
-    if (rows() > 0) {
-      // Keep a verified copy of the pre-migration ledger next to it before altering anything.
-      const backup = `${path}.pre-v1.bak`;
-      if (!existsSync(backup)) db.exec(`VACUUM INTO '${backup.replace(/'/g, "''")}'`);
-      const copy = new DatabaseSync(backup, { readOnly: true });
-      try {
-        const ok = copy.prepare('PRAGMA integrity_check').get()?.integrity_check === 'ok';
-        const copied = Number(copy.prepare('SELECT (SELECT COUNT(*) FROM live_orders) + (SELECT COUNT(*) FROM live_events) n').get()?.n);
-        if (!ok || copied < 1) throw new FiatError(503, 'Không sao lưu được sổ nhận tiền thật.');
-      } finally { copy.close(); }
-    }
+    backupBefore(db, path, 1);
     db.exec('BEGIN IMMEDIATE');
     try {
       if (version() < 1) {
@@ -97,6 +104,34 @@ function migrate(db: DatabaseSync, path: string) {
       db.exec('COMMIT');
     } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
   }
+  if (version() < 2) {
+    backupBefore(db, path, 2);
+    inTransaction(db, () => {
+      if (version() >= 2) return;
+      // SQLite cannot drop NOT NULL in place: rebuild live_orders with the same column order.
+      db.exec(`CREATE TABLE live_orders_v2 (
+        id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, connection_id TEXT NOT NULL, fund_id TEXT NOT NULL,
+        name TEXT NOT NULL, bank TEXT NOT NULL, parent TEXT NOT NULL, va TEXT NOT NULL, holder TEXT NOT NULL,
+        amount INTEGER CHECK (amount IS NULL OR amount > 0), code TEXT UNIQUE NOT NULL, created_at INTEGER NOT NULL, expires INTEGER NOT NULL,
+        confirmed_at INTEGER, status TEXT NOT NULL DEFAULT 'pending', receipt_id TEXT, received_amount INTEGER,
+        amount_mode TEXT NOT NULL DEFAULT 'fixed' CHECK (amount_mode IN ('fixed','open')),
+        CHECK (amount_mode = 'open' OR amount IS NOT NULL));
+      INSERT INTO live_orders_v2 (id,token_hash,connection_id,fund_id,name,bank,parent,va,holder,amount,code,created_at,expires,confirmed_at,status,receipt_id,received_amount)
+        SELECT id,token_hash,connection_id,fund_id,name,bank,parent,va,holder,amount,code,created_at,expires,confirmed_at,status,receipt_id,received_amount FROM live_orders;
+      DROP TABLE live_orders;
+      ALTER TABLE live_orders_v2 RENAME TO live_orders;
+      CREATE INDEX live_order_connection ON live_orders(connection_id);
+      CREATE UNIQUE INDEX live_order_receipt ON live_orders(receipt_id);
+      CREATE INDEX live_order_fund_status ON live_orders(fund_id, status);`);
+      const columns = new Set(db.prepare('PRAGMA table_info(live_events)').all().map(c => String(c.name)));
+      if (!columns.has('amount')) db.exec('ALTER TABLE live_events ADD COLUMN amount INTEGER');
+      if (!columns.has('direction')) db.exec('ALTER TABLE live_events ADD COLUMN direction TEXT');
+      // Events from before v2 kept no amount; a confirmed one equals its order's exact amount.
+      db.exec(`UPDATE live_events SET amount = (SELECT COALESCE(o.received_amount, o.amount) FROM live_orders o WHERE o.id = live_events.order_id), direction = 'in'
+        WHERE outcome = 'confirmed' AND amount IS NULL;
+        PRAGMA user_version=2;`);
+    });
+  }
   // Orders confirmed by this or an older release (which required an exact amount match)
   // receive a public receipt exactly once.
   if (db.prepare("SELECT 1 FROM live_orders WHERE status='confirmed' AND receipt_id IS NULL LIMIT 1").get()) {
@@ -109,7 +144,7 @@ function migrate(db: DatabaseSync, path: string) {
     } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
   }
 }
-type Order = { id: string; connection_id: string; fund_id: string; name: string; bank: string; parent: string; va: string; holder: string; amount: number; code: string; created_at: number; expires: number; confirmed_at: number | null; status: string; receipt_id: string | null; received_amount: number | null };
+type Order = { id: string; connection_id: string; fund_id: string; name: string; bank: string; parent: string; va: string; holder: string; amount: number; code: string; created_at: number; expires: number; confirmed_at: number | null; status: string; receipt_id: string | null; received_amount: number | null; amount_mode: 'fixed' | 'open' };
 export function liveCatalog() {
   return { funds: liveConnections().filter(c => c.enabled).map(c => {
     secret(c);
@@ -121,16 +156,26 @@ function view(order: Order, now: number) {
   const active = !!current?.enabled && current.fundId === order.fund_id && current.parent === order.parent && current.va === order.va;
   const status = order.status === 'pending' && order.expires <= now ? 'expired' : order.status;
   const qr = new URL('https://vietqr.app/img');
-  qr.search = new URLSearchParams({ acc: order.va, bank: order.bank, amount: String(order.amount), des: order.code, template: 'compact' }).toString();
+  // Open-amount requests omit `amount`: the donor types it in the banking app (SePay QR docs).
+  const params: Record<string, string> = { acc: order.va, bank: order.bank, des: order.code, template: 'compact' };
+  if (order.amount_mode === 'fixed' && order.amount != null) params.amount = String(order.amount);
+  qr.search = new URLSearchParams(params).toString();
+  const download = new URL(qr.href); download.searchParams.set('download', 'true');
   return { id: order.id, fundId: order.fund_id, fundName: order.name, bank: order.bank, va: order.va, holder: order.holder,
-    amountVnd: String(order.amount), transferContent: order.code, status, expiresAt: new Date(order.expires).toISOString(),
+    amountMode: order.amount_mode, amountVnd: order.amount == null ? null : String(order.amount),
+    receivedAmountVnd: order.status === 'confirmed' && order.received_amount != null ? String(order.received_amount) : null,
+    transferContent: order.code, status, expiresAt: new Date(order.expires).toISOString(),
     confirmedAt: order.confirmed_at ? new Date(order.confirmed_at).toISOString() : null,
-    qrUrl: active && status === 'pending' ? qr.href : null, mode: 'live', confirmationSource: order.confirmed_at ? 'sepay-live' : null,
+    qrUrl: active && status === 'pending' ? qr.href : null, qrDownloadUrl: active && status === 'pending' ? download.href : null, mode: 'live', confirmationSource: order.confirmed_at ? 'sepay-live' : null,
     receiptId: order.status === 'confirmed' ? order.receipt_id : null };
 }
+export const OPEN_ORDER_TTL_MS = 24 * 60 * 60_000;
 export function createLiveOrder(input: Record<string, unknown>, now = Date.now()) {
   if (input.acceptRealMoney !== true) throw new FiatError(400, 'Vui lòng xác nhận đây là chuyển tiền thật.');
-  if (typeof input.amountVnd !== 'string' || !/^[1-9]\d{0,7}$/.test(input.amountVnd) || Number(input.amountVnd) < 1000 || Number(input.amountVnd) > 10000000) throw new FiatError(400, 'Số tiền từ 1.000 đến 10.000.000 ₫.');
+  // No amountVnd → open amount (typed in the banking app). A fixed amount stays supported for older clients.
+  const fixed = input.amountVnd !== undefined && input.amountVnd !== null;
+  if (fixed && (typeof input.amountVnd !== 'string' || !/^[1-9]\d{0,7}$/.test(input.amountVnd) || Number(input.amountVnd) < 1000 || Number(input.amountVnd) > 10000000)) throw new FiatError(400, 'Số tiền từ 1.000 đến 10.000.000 ₫.');
+  const amount = fixed ? Number(input.amountVnd) : null;
   const connection = liveConnections().find(c => c.fundId === input.fundId && c.enabled);
   if (!connection) throw new FiatError(404, 'Quỹ chưa được mở nhận tiền thật.');
   secret(connection);
@@ -141,13 +186,15 @@ export function createLiveOrder(input: Record<string, unknown>, now = Date.now()
     db.exec('BEGIN IMMEDIATE');
     const existing = db.prepare('SELECT * FROM live_orders WHERE token_hash=?').get(digest(input.lookupToken)) as Order | undefined;
     if (existing) {
-      if (existing.fund_id !== input.fundId || existing.amount !== Number(input.amountVnd)) throw new FiatError(409, 'Yêu cầu đã tồn tại với nội dung khác.');
+      if (existing.fund_id !== input.fundId || existing.amount !== amount) throw new FiatError(409, 'Yêu cầu đã tồn tại với nội dung khác.');
       db.exec('COMMIT'); return view(existing, now);
     }
     if (Number(db.prepare('SELECT COUNT(*) n FROM live_orders WHERE created_at>?').get(now - 60_000)?.n) >= 30) throw new FiatError(429, 'Có nhiều yêu cầu, vui lòng thử lại sau một phút.');
     const id = randomUUID(), code = 'RF' + randomBytes(12).toString('hex').toUpperCase();
-    db.prepare(`INSERT INTO live_orders(id,token_hash,connection_id,fund_id,name,bank,parent,va,holder,amount,code,created_at,expires)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, digest(input.lookupToken), connection.id, connection.fundId, connection.name, connection.bank, connection.parent, connection.va, connection.holder, Number(input.amountVnd), code, now, now + 30 * 60_000);
+    // Fixed-amount QR keeps its 30-minute window; an open-amount QR stays valid for a day.
+    db.prepare(`INSERT INTO live_orders(id,token_hash,connection_id,fund_id,name,bank,parent,va,holder,amount,code,created_at,expires,amount_mode)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, digest(input.lookupToken), connection.id, connection.fundId, connection.name, connection.bank, connection.parent, connection.va, connection.holder,
+      amount, code, now, now + (fixed ? 30 * 60_000 : OPEN_ORDER_TTL_MS), fixed ? 'fixed' : 'open');
     const order = db.prepare('SELECT * FROM live_orders WHERE id=?').get(id) as Order;
     db.exec('COMMIT'); return view(order, now);
   } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
@@ -175,8 +222,10 @@ export function receiveLive(connectionId: string, raw: Buffer, headers: Headers,
   if (!e || !Number.isSafeInteger(e.id) || Number(e.id) <= 0 || !Number.isSafeInteger(e.transferAmount) || Number(e.transferAmount) <= 0 ||
       typeof e.referenceCode !== 'string' || !e.referenceCode.trim() || e.referenceCode.length > 128 || typeof e.content !== 'string' || e.content.length > 4096 ||
       (e.code != null && typeof e.code !== 'string')) throw new FiatError(400, 'Giao dịch không hợp lệ.');
-  const matches = e.content.match(/(?<![\p{L}\p{N}_-])RF[A-F0-9]{24}(?![\p{L}\p{N}_-])/gu) || [];
-  const code = matches.length === 1 && (!e.code || e.code === matches[0]) ? matches[0] : '';
+  // Banking apps may change letter case or add text around the code; never guess between two codes.
+  const matches = [...new Set((e.content.match(/(?<![\p{L}\p{N}_-])RF[A-F0-9]{24}(?![\p{L}\p{N}_-])/giu) || []).map(m => m.toUpperCase()))];
+  const code = matches.length === 1 && (!e.code || String(e.code).toUpperCase() === matches[0]) ? matches[0] : '';
+  const direction = e.transferType === 'in' || e.transferType === 'out' ? e.transferType : 'unknown';
   // Fingerprint business fields, not provider delivery timestamp/formatting.
   const fingerprint = digest(JSON.stringify([e.id, e.gateway, e.accountNumber, e.subAccount, e.transferType, e.transferAmount, e.referenceCode, e.content, e.code ?? null]));
   const db = database();
@@ -188,14 +237,17 @@ export function receiveLive(connectionId: string, raw: Buffer, headers: Headers,
       db.exec('COMMIT'); return { success: true };
     }
     const order = db.prepare('SELECT * FROM live_orders WHERE connection_id=? AND code=?').get(connection.id, code) as Order | undefined;
-    let outcome = 'unmatched';
-    if (order && e.gateway === order.bank && e.accountNumber === order.parent && e.subAccount === order.va && e.transferType === 'in' && e.transferAmount === order.amount) {
+    let outcome = direction === 'out' ? 'outgoing' : 'unmatched';
+    const amountOk = order?.amount_mode === 'open' || e.transferAmount === order?.amount;
+    if (order && e.gateway === order.bank && e.accountNumber === order.parent && e.subAccount === order.va && direction === 'in' && amountOk) {
       // Late notifications and disabled connections go to review rather than falsely confirming a new donation.
       outcome = order.status !== 'pending' ? 'duplicate_payment' : !connection.enabled || now >= order.expires ? 'review' : 'confirmed';
       if (outcome === 'confirmed') db.prepare("UPDATE live_orders SET status='confirmed',confirmed_at=?,received_amount=?,receipt_id=? WHERE id=? AND status='pending'").run(now, Number(e.transferAmount), newReceiptId(), order.id);
       else if (outcome === 'review') db.prepare("UPDATE live_orders SET status='review' WHERE id=? AND status='pending'").run(order.id);
     }
-    db.prepare('INSERT INTO live_events VALUES(?,?,?,?,?,?,?)').run(connection.id, String(e.id), digest(e.referenceCode.trim()), fingerprint, order?.id ?? null, outcome, now);
+    // Every notification keeps its amount, so unmatched, late or second payments can be reconciled later.
+    db.prepare('INSERT INTO live_events(connection_id,event_id,ref_hash,fingerprint,order_id,outcome,created_at,amount,direction) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(connection.id, String(e.id), digest(e.referenceCode.trim()), fingerprint, order?.id ?? null, outcome, now, Number(e.transferAmount), direction);
     db.exec('COMMIT'); return { success: true };
   } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
   finally { db.close(); }
@@ -214,11 +266,11 @@ export function publicFundHistory(fundId: unknown, now = Date.now()) {
     const totals = db.prepare("SELECT COUNT(*) n, COALESCE(SUM(received_amount),0) total, MAX(confirmed_at) last FROM live_orders WHERE fund_id=? AND status='confirmed'").get(fundId);
     const receipts = db.prepare(`SELECT receipt_id, received_amount, confirmed_at FROM live_orders
       WHERE fund_id=? AND status='confirmed' ORDER BY confirmed_at DESC, receipt_id LIMIT ${PUBLIC_RECEIPT_LIMIT}`).all(fundId);
-    // Bank notifications on this fund's connections that did not confirm a request. Their amount
-    // is not in this ledger version, so they are counted but never added to the total.
+    // Incoming notifications on this fund's connections that did not confirm a request: counted,
+    // never added to the total until someone reconciles them.
     const connectionIds = new Set([connection.id, ...db.prepare('SELECT DISTINCT connection_id FROM live_orders WHERE fund_id=?').all(fundId).map(r => String(r.connection_id))]);
     const marks = [...connectionIds].map(() => '?').join(',');
-    const unresolved = Number(db.prepare(`SELECT COUNT(*) n FROM live_events WHERE outcome<>'confirmed' AND connection_id IN (${marks})`).get(...connectionIds)?.n ?? 0);
+    const unresolved = Number(db.prepare(`SELECT COUNT(*) n FROM live_events WHERE outcome NOT IN ('confirmed','outgoing') AND connection_id IN (${marks})`).get(...connectionIds)?.n ?? 0);
     return {
       fund: { id: connection.fundId, name: connection.name, bank: connection.bank, holder: connection.holder, lastFour: connection.va.slice(-4), acceptingDonations: connection.enabled },
       income: {

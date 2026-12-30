@@ -1,47 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { createLiveOrder, lookupLiveOrder, publicFundHistory, publicReceipt, receiveLive, type LiveConnection } from './live-donations';
+import { lookupLiveOrder, publicFundHistory, publicReceipt } from './live-donations';
 import { liveApi } from './live-api';
-
-// Synthetic fixtures only: no real account, VA, holder or key.
-const KEYS = ['LIVE_CONNECTIONS_PATH', 'OWNER_DB_PATH', 'LIVE_DONATIONS_DB_PATH', 'LIVE_WEBHOOK_SYNTHETIC_A', 'LIVE_WEBHOOK_SYNTHETIC_B', 'OWNER_PORTAL_MODE'];
-function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'relief-public-'));
-  const prior = KEYS.map(k => process.env[k]);
-  const connections: LiveConnection[] = [0, 1].map(i => ({ id: randomUUID(), ownerId: randomUUID(), fundId: randomUUID(), name: 'Same name', bank: 'BIDV',
-    parent: `000000000${i}`, va: `9624700000${i}1234`, holder: 'SYNTHETIC ONLY', secretEnv: `LIVE_WEBHOOK_SYNTHETIC_${i ? 'B' : 'A'}`, enabled: true }));
-  process.env.OWNER_DB_PATH = join(dir, 'owners.sqlite');
-  process.env.LIVE_DONATIONS_DB_PATH = join(dir, 'live.sqlite');
-  process.env.LIVE_CONNECTIONS_PATH = join(dir, 'connections.json');
-  process.env.LIVE_WEBHOOK_SYNTHETIC_A = 'synthetic-A-'.repeat(8);
-  process.env.LIVE_WEBHOOK_SYNTHETIC_B = 'synthetic-B-'.repeat(8);
-  delete process.env.OWNER_PORTAL_MODE;
-  const owners = new DatabaseSync(process.env.OWNER_DB_PATH);
-  owners.exec('CREATE TABLE owner_funds(id TEXT,owner_id TEXT)');
-  for (const c of connections) owners.prepare('INSERT INTO owner_funds VALUES (?,?)').run(c.fundId, c.ownerId);
-  owners.close();
-  writeFileSync(process.env.LIVE_CONNECTIONS_PATH, JSON.stringify(connections));
-  let nextId = 100;
-  const send = (c: LiveConnection, fields: Record<string, unknown>, at: number) => {
-    const e = { id: nextId++, gateway: 'BIDV', accountNumber: c.parent, subAccount: c.va, transferType: 'in', code: null, referenceCode: `SYNTHREF${nextId}`, ...fields };
-    const raw = Buffer.from(JSON.stringify(e));
-    const t = String(Math.floor(at / 1000));
-    const headers = new Headers({ 'x-sepay-timestamp': t, 'x-sepay-signature': 'sha256=' + createHmac('sha256', process.env[c.secretEnv]!).update(t + '.').update(raw).digest('hex') });
-    receiveLive(c.id, raw, headers, at);
-    return { resend: () => receiveLive(c.id, raw, headers, at) };
-  };
-  const order = (c: LiveConnection, amountVnd: string, at: number) => {
-    const token = randomBytes(32).toString('hex');
-    return { token, ...createLiveOrder({ fundId: c.fundId, amountVnd, acceptRealMoney: true, lookupToken: token }, at) };
-  };
-  const cleanup = () => { KEYS.forEach((k, i) => { if (prior[i] === undefined) delete process.env[k]; else process.env[k] = prior[i]; }); rmSync(dir, { recursive: true, force: true }); };
-  return { dir, connections, send, order, cleanup };
-}
+import { fixture } from './live-test-fixture';
 
 test('public history: per-fund totals count confirmed payments once and expose public fields only', async () => {
   const f = fixture();
@@ -108,7 +72,7 @@ test('public history: per-fund totals count confirmed payments once and expose p
   } finally { f.cleanup(); }
 });
 
-test('v0 ledger migrates with a verified backup, keeps existing rows and stays writable by the previous release', () => {
+test('v0 ledger migrates to v2 with verified backups and keeps existing rows and receipts', () => {
   const f = fixture();
   try {
     const now = Date.now();
@@ -141,19 +105,22 @@ test('v0 ledger migrates with a verified backup, keeps existing rows and stays w
     const receiptId = first.income.receipts[0].receiptId;
 
     assert.ok(existsSync(path + '.pre-v1.bak'));
+    assert.ok(existsSync(path + '.pre-v2.bak'));
     const backup = new DatabaseSync(path + '.pre-v1.bak', { readOnly: true });
     assert.equal(backup.prepare('SELECT COUNT(*) n FROM live_orders').get()?.n, 2);
     assert.equal(backup.prepare('PRAGMA user_version').get()?.user_version, 0);
     backup.close();
 
     const db = new DatabaseSync(path);
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 1);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 2);
+    assert.equal(db.prepare("SELECT amount FROM live_events WHERE event_id='1'").get()?.amount, 10000);
     assert.equal(db.prepare('SELECT COUNT(*) n FROM live_orders').get()?.n, 2);
     assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(r => r.name).join(), 'live_events,live_orders');
-    // Rollback compatibility: the previous release's statements still succeed on the v1 schema.
+    // The pre-v1 release's order INSERT and confirmation still work; its positional event INSERT does not
+    // (documented: roll back only to a v2-aware release).
     db.prepare(`INSERT INTO live_orders(id,token_hash,connection_id,fund_id,name,bank,parent,va,holder,amount,code,created_at,expires)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...row('RF' + 'C'.repeat(24)));
-    db.prepare('INSERT INTO live_events VALUES(?,?,?,?,?,?,?)').run(a.id, '2', 'h2', 'f2', pending[0], 'confirmed', now);
+    assert.throws(() => db.prepare('INSERT INTO live_events VALUES(?,?,?,?,?,?,?)').run(a.id, '2', 'h2', 'f2', pending[0], 'confirmed', now));
     db.prepare("UPDATE live_orders SET status='confirmed', confirmed_at=? WHERE id=? AND status='pending'").run(now + 1, pending[0]);
     db.close();
 
