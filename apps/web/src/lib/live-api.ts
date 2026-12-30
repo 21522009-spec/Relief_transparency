@@ -1,7 +1,7 @@
 import { guardOwner } from './owner-api';
 import { FiatError } from './fiat-error';
 import { readBody } from './fiat-security';
-import { createLiveOrder, liveCatalog, lookupLiveOrder, publicFundHistory, publicReceipt, receiveLive } from './live-donations';
+import { createLiveOrder, liveCatalog, lookupLiveOrder, publicFundHistory, publicFundList, publicReceipt, receiveLive } from './live-donations';
 
 export async function liveApi(request: Request, parts: string[]) {
   try {
@@ -26,6 +26,7 @@ export async function liveApi(request: Request, parts: string[]) {
       if (parts.length === 1 && parts[0] === 'funds' && request.method === 'GET') result = liveCatalog();
       else if (parts.length === 1 && parts[0] === 'orders' && request.method === 'POST') result = createLiveOrder(await readBody(request));
       else if (parts.length === 2 && parts[0] === 'orders' && request.method === 'GET') result = lookupLiveOrder(parts[1]);
+      else if (parts.length === 2 && parts[0] === 'public' && parts[1] === 'funds' && request.method === 'GET') result = publicFundList();
       else if (parts.length === 3 && parts[0] === 'public' && parts[1] === 'funds' && request.method === 'GET') result = publicFundHistory(parts[2]);
       else if (parts.length === 3 && parts[0] === 'public' && parts[1] === 'receipts' && request.method === 'GET') result = publicReceipt(parts[2]);
       else throw new FiatError(404, 'Không tìm thấy chức năng.');

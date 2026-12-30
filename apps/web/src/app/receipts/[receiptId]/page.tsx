@@ -28,8 +28,9 @@ export default async function ReceiptPage({ params }: { params: Promise<{ receip
       <dt>Mã phiếu</dt><dd><strong>{r.receiptId}</strong></dd>
       <dt>Quỹ</dt><dd>{r.fundName}<br /><small>Mã quỹ: {r.fundId}</small></dd>
       <dt>Tài khoản nhận</dt><dd>{r.holder} · {r.bank} ••••{r.lastFour}</dd>
-      <dt>Thời điểm xác nhận</dt><dd>{vnTime(r.confirmedAt)}</dd>
-      <dt>Căn cứ</dt><dd>Ngân hàng báo có qua SePay, khớp yêu cầu ủng hộ của quỹ</dd>
+      <dt>Thời điểm ghi nhận</dt><dd>{vnTime(r.confirmedAt)}</dd>
+      {r.source === 'owner-reconciled' && <><dt>Tiền đến lúc</dt><dd>{vnTime(r.receivedAt)}</dd></>}
+      <dt>Căn cứ</dt><dd>{r.source === 'owner-reconciled' ? 'Ngân hàng báo có qua SePay; chủ quỹ đối soát thủ công vì khoản này không khớp tự động' : 'Ngân hàng báo có qua SePay, khớp yêu cầu ủng hộ của quỹ'}</dd>
     </dl></section>
     <aside className={styles.notice}>Đây là phiếu website tạo khi đối soát báo có, <strong>không phải chứng từ hay biên lai của ngân hàng</strong>. Phiếu không chứa tên, số tài khoản hay nội dung chuyển khoản của người gửi.</aside>
     <div className={h.actions}><PrintButton /><Link className={`${h.action} ${h.ghost}`} href={`/funds/${r.fundId}`}>Xem lịch sử thu của quỹ</Link></div>

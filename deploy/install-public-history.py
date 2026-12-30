@@ -6,8 +6,9 @@ Example release name: 2026-12-31-public-history
 
 What it does, in order:
   1. Online backup of /var/lib/relief/live-donations.sqlite (sqlite3 backup API) next to the ledger.
-  2. Allows GET /funds/<uuid>, /receipts/PG..., /api/live/public/funds/<uuid>, /api/live/public/receipts/PG...
-     in the Nginx method/URI allowlist. Nothing else is opened.
+  2. Allows in the Nginx method/URI allowlist: GET /funds, /funds/<uuid>, /receipts/PG..., the matching
+     /api/live/public/... JSON, and the owner reconciliation API (GET /api/owners/reconciliation,
+     POST /api/owners/reconcile; session cookie + same-origin checks in the app). Nothing else is opened.
   3. Switches /srv/relief/current to the new release and restarts relief-test.
 The app migrates the ledger on first access (writes <ledger>.pre-v1.bak / .pre-v2.bak). Releases from before
 v2 cannot record bank notifications on a v2 ledger. So on failure the script restores Nginx and switches back
@@ -38,11 +39,15 @@ old = config.read_text()
 anchor = '    ~^GET:/$ 1;'
 assert old.count(anchor) == 1
 assert '/api/live/public/' not in old, 'public history routes already present'
+owner_get, owner_post = '    ~^GET:/api/owners/session$ 1;', '    ~^POST:/api/owners/(?:register|login|logout|funds)$ 1;'
+assert old.count(owner_get) == 1 and old.count(owner_post) == 1, 'owner portal routes not in the expected form'
 new = old.replace(anchor, anchor + '''
-    "~^GET:/funds/[0-9a-f-]{36}(?:\\?.*)?$" 1;
+    "~^GET:/funds(?:/[0-9a-f-]{36})?(?:\\?.*)?$" 1;
     "~^GET:/receipts/PG[0-9A-F]{16}(?:\\?.*)?$" 1;
-    "~^GET:/api/live/public/funds/[0-9a-f-]{36}$" 1;
+    "~^GET:/api/live/public/funds(?:/[0-9a-f-]{36})?$" 1;
     "~^GET:/api/live/public/receipts/PG[0-9A-F]{16}$" 1;''')
+new = new.replace(owner_get, '    ~^GET:/api/owners/(?:session|reconciliation)$ 1;')
+new = new.replace(owner_post, '    ~^POST:/api/owners/(?:register|login|logout|funds|reconcile)$ 1;')
 
 if ledger.exists():
     src = sqlite3.connect(f'file:{ledger}?mode=ro', uri=True)

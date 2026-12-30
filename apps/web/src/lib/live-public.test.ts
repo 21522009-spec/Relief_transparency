@@ -112,7 +112,7 @@ test('v0 ledger migrates to v2 with verified backups and keeps existing rows and
     backup.close();
 
     const db = new DatabaseSync(path);
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 2);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 3);
     assert.equal(db.prepare("SELECT amount FROM live_events WHERE event_id='1'").get()?.amount, 10000);
     assert.equal(db.prepare('SELECT COUNT(*) n FROM live_orders').get()?.n, 2);
     assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(r => r.name).join(), 'live_events,live_orders');

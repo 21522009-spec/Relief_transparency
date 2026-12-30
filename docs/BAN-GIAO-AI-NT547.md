@@ -77,6 +77,8 @@ Luồng mong muốn là chọn quỹ → bấm Ủng hộ → thấy QR → nh�
 - [ ] Phân biệt mô phỏng và tiền thật ngay trước khi hiện QR. Dùng tiếng Việt dễ hiểu, chữ đủ lớn, nút dễ bấm. Kiểm tra màn hình nhỏ, trạng thái trống, lỗi mạng và đường dẫn chia sẻ.
 - [ ] Cập nhật danh sách đường dẫn Nginx cho trang và API mới. Kiểm tra lại từ Azure bằng phiên chưa đăng nhập. Giữ trang quản trị nội bộ và RPC Hardhat ngoài phạm vi công khai.
 
+> **Tiến độ 30/12/2026, nhánh `feat/public-fund-history`, mới kiểm tra cục bộ bằng dữ liệu giả, chưa lên Azure.** Khám phá quỹ `/funds` (chỉ quỹ đã xác minh, có mục đích, người tổ chức, tổng đã nhận, nút Ủng hộ). Chi tiết quỹ `/funds/<mã>` có QR ủng hộ ngay trong trang, lịch sử thu, tra cứu phiếu, tiền chi “chưa đủ dữ liệu”, bằng chứng kỹ thuật thu gọn và ghi rõ là ví dụ thử nghiệm chung. Quản lý quỹ `/owners` có mục Chờ đối soát: chủ quỹ ghi nhận hoặc đánh dấu không thuộc quỹ, bắt buộc ghi chú (chỉ chủ quỹ thấy), quyết định không sửa được; khoản ghi nhận có phiếu riêng, hiện công khai với nhãn “Chủ quỹ đối soát”. Sổ schema v3 (chỉ thêm cột). Tiền ra chỉ hiển thị, chưa đối chiếu đề nghị chi. Đề nghị chi và phê duyệt vẫn ở trạng thái chờ theo quyết định của Duy. Điều hướng: Khám phá quỹ, Quản lý quỹ, Giải ngân VND, Bằng chứng kỹ thuật, Thử mô phỏng; đường dẫn cũ giữ nguyên. Nginx: `deploy/install-public-history.py` mở thêm `/funds`, API danh sách quỹ và `reconciliation`/`reconcile` của chủ quỹ. Test: `live-reconcile.test.ts`.
+
 ## 5. Bài toán tiền chi từ tài khoản cá nhân
 
 **Duy đã chọn tự chuyển qua app sau khi đủ duyệt và đăng chứng từ đã che thông tin.** Duy yêu cầu giữ chức năng chi thật ở trạng thái chờ vì chưa có nhóm 5 người. Có thể phát triển và kiểm thử bằng dữ liệu giả. Không tự cấp quyền hoặc duyệt thay.

@@ -53,6 +53,9 @@ first access the app migrates the ledger and keeps `.pre-v1.bak` / `.pre-v2.bak`
 v1 adds `receipt_id` and `received_amount`; v2 lets `live_orders.amount` be NULL
 for open-amount QR (`amount_mode='open'`) and stores `amount`/`direction` for
 every notification in `live_events`. No table is added.
+v3 adds the owner's reconciliation decision to `live_events` (`resolution`,
+`resolved_at`, `resolver_id`, `resolution_note`, `receipt_id`); v2-aware releases
+keep working on a v3 ledger.
 Rollback: releases before v2 insert events positionally and FAIL on a v2 ledger.
 Roll back only to a v2-aware release. Restoring a backup is acceptable only if
 `SELECT MAX(created_at) FROM live_events` shows nothing newer than the backup.

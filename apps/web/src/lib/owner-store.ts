@@ -104,6 +104,10 @@ function ownerId(db: DatabaseSync, token: string) {
   if (!session) throw new FiatError(401, 'Phiên đăng nhập đã hết hạn.');
   return String(session.owner_id);
 }
+export function sessionOwner(token: string) {
+  const db = database();
+  try { return ownerId(db, token); } finally { db.close(); }
+}
 export function ownerOverview(token: string) {
   const db = database();
   try {

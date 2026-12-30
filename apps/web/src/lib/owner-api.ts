@@ -1,6 +1,7 @@
 import { FiatError } from './fiat-error';
 import { guardLocal, readBody } from './fiat-security';
-import { createOwnerFund, limitOwnerAttempts, loginOwner, logoutOwner, ownerEnabled, ownerOverview, registerOwner } from './owner-store';
+import { createOwnerFund, limitOwnerAttempts, loginOwner, logoutOwner, ownerEnabled, ownerOverview, registerOwner, sessionOwner } from './owner-store';
+import { ownerReconciliation, resolveLiveEvent } from './live-donations';
 
 function cookieName() { return process.env.OWNER_PORTAL_MODE === 'public-draft' ? '__Secure-relief_owner' : 'relief_owner_preview'; }
 export function guardOwner(request: Request) {
@@ -28,6 +29,11 @@ export async function ownerApi(request: Request, action: string) {
     const headers = new Headers({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     let result: unknown;
     if (action === 'session' && request.method === 'GET') result = ownerOverview(token(request));
+    else if (action === 'reconciliation' && request.method === 'GET') result = ownerReconciliation(sessionOwner(token(request)));
+    else if (action === 'reconcile' && request.method === 'POST') {
+      const owner = sessionOwner(token(request));
+      result = resolveLiveEvent(owner, await readBody(request));
+    }
     else if (action === 'logout' && request.method === 'POST') {
       logoutOwner(token(request));
       headers.set('Set-Cookie', cookie('', 0));

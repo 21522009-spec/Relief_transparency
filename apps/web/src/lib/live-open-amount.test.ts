@@ -122,7 +122,7 @@ test('v1 ledger with a confirmed fixed-amount order migrates to v2 and keeps old
     assert.equal(history.income.confirmedAmountVnd, '10000');
     assert.deepEqual(history.income.receipts.map(r => r.receiptId), ['PG' + '1'.repeat(16)]);
     const after = new DatabaseSync(path, { readOnly: true });
-    assert.equal(after.prepare('PRAGMA user_version').get()?.user_version, 2);
+    assert.equal(after.prepare('PRAGMA user_version').get()?.user_version, 3);
     assert.equal(after.prepare("SELECT amount_mode FROM live_orders WHERE id=?").get(old.id)?.amount_mode, 'fixed');
     assert.equal(after.prepare("SELECT amount FROM live_events WHERE event_id='50'").get()?.amount, 10000);
     assert.equal(after.prepare("SELECT COUNT(*) n FROM live_orders").get()?.n, 2);

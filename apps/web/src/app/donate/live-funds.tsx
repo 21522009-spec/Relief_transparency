@@ -19,11 +19,20 @@ function CopyField({ label, value }: { label: string; value: string }) {
       {done ? 'Đã chép' : 'Chép'}</button></div>;
 }
 
-export default function LiveFunds() {
+// Keep the current page (/donate or /funds/<id>) and only change our own query keys.
+function setQuery(update: Record<string, string | null>) {
+  const params = new URLSearchParams(window.location.search);
+  for (const [key, value] of Object.entries(update)) { if (value) params.set(key, value); else params.delete(key); }
+  const query = params.toString();
+  window.history.replaceState({}, '', window.location.pathname + (query ? `?${query}` : '') + window.location.hash);
+}
+
+/** fundId locks the fund (fund detail page); embedded renders a section instead of a full page. */
+export default function LiveFunds({ fundId: lockedFund, embedded = false }: { fundId?: string; embedded?: boolean } = {}) {
   const [funds, setFunds] = useState<Fund[] | null>(null);
   const [loadError, setLoadError] = useState('');
   const [reload, setReload] = useState(0);
-  const [fundId, setFundId] = useState('');
+  const [fundId, setFundId] = useState(lockedFund ?? '');
   const [order, setOrder] = useState<Order | null>(null);
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
@@ -41,11 +50,11 @@ export default function LiveFunds() {
       if (!response.ok) throw new Error();
       const list: Fund[] = (await response.json()).funds;
       setFunds(list);
-      const selectedId = params.get('fund');
+      const selectedId = lockedFund ?? params.get('fund');
       if (selectedId && list.some(f => f.id === selectedId)) setFundId(selectedId);
     }).catch(() => { if (!controller.signal.aborted) setLoadError('Chưa tải được danh sách quỹ. Kiểm tra kết nối mạng rồi thử lại.'); });
     return () => controller.abort();
-  }, [reload]);
+  }, [reload, lockedFund]);
 
   useEffect(() => {
     if (!token || busy) return;
@@ -76,7 +85,7 @@ export default function LiveFunds() {
     event.preventDefault(); setBusy(true); setError(''); setQrFailed(false);
     const key = token || Array.from(crypto.getRandomValues(new Uint8Array(32)), v => v.toString(16).padStart(2, '0')).join('');
     // Persist before POST; retry uses the same key if the network loses its response.
-    window.history.replaceState({}, '', `/donate?mode=live&fund=${fundId}&liveToken=${key}`);
+    setQuery(embedded ? { liveToken: key } : { fund: fundId, liveToken: key });
     setToken(key);
     try {
       const response = await fetch('/api/live/orders', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -88,8 +97,9 @@ export default function LiveFunds() {
     finally { setBusy(false); }
   }
   function choose(id: string) {
+    if (lockedFund && id !== lockedFund) return;
     setFundId(id); setAccepted(false); setError('');
-    window.history.replaceState({}, '', id ? `/donate?mode=live&fund=${id}` : '/donate?mode=live');
+    setQuery(embedded ? { liveToken: null } : { fund: id || null, liveToken: null });
   }
   function startOver() {
     const id = order?.fundId || fundId;
@@ -100,13 +110,17 @@ export default function LiveFunds() {
   const selected = funds?.find(f => f.id === fundId);
   const step = order ? (order.status === 'pending' ? 2 : 3) : token ? 2 : selected ? 1 : 0;
 
-  return <main className={styles.page}>
-    <p className={styles.eyebrow}>ỦNG HỘ · CHUYỂN KHOẢN THẬT</p><h1>Ủng hộ bằng ứng dụng ngân hàng</h1>
-    <p>Không cần ví điện tử hay tài khoản. Tiền chuyển thẳng vào tài khoản ngân hàng của quỹ, website không giữ tiền.</p>
+  const Wrapper = embedded ? 'section' : 'main';
+  return <Wrapper className={embedded ? undefined : styles.page} id={embedded ? 'ung-ho' : undefined} aria-label={embedded ? 'Ủng hộ quỹ' : undefined}>
+    {!embedded && <><p className={styles.eyebrow}>ỦNG HỘ · CHUYỂN KHOẢN THẬT</p><h1>Ủng hộ bằng ứng dụng ngân hàng</h1>
+    <p>Không cần ví điện tử hay tài khoản. Tiền chuyển thẳng vào tài khoản ngân hàng của quỹ, website không giữ tiền.</p></>}
+    {embedded && lockedFund && funds && !selected && !token && <section className={styles.card}><h2>Quỹ đang tạm ngưng nhận ủng hộ</h2>
+      <p>Bạn vẫn có thể xem các khoản quỹ đã nhận bên dưới. Đừng chuyển vào mã QR cũ đã lưu.</p></section>}
+    {embedded && loadError && !token && <section className={styles.card}><p className={s.error}>{loadError}</p><button type="button" className={s.secondary} onClick={() => setReload(n => n + 1)}>Thử lại</button></section>}
     <ol className={s.steps} aria-label="Các bước">{STEPS.map((label, i) => <li key={label} aria-current={i === step ? 'step' : undefined}>{i + 1}. {label}</li>)}</ol>
     {error && <p className={s.error} role="alert">{error}</p>}
 
-    {!order && !token && !selected && <section className={styles.card}><h2>Chọn quỹ bạn muốn ủng hộ</h2>
+    {!embedded && !order && !token && !selected && <section className={styles.card}><h2>Chọn quỹ bạn muốn ủng hộ</h2>
       {loadError ? <><p className={s.error}>{loadError}</p><button type="button" className={s.secondary} onClick={() => setReload(n => n + 1)}>Thử lại</button></>
         : funds === null ? <p role="status">Đang tải danh sách quỹ…</p>
         : funds.length === 0 ? <p>Hiện chưa có quỹ nào mở nhận tiền thật. Bạn có thể quay lại sau hoặc thử chế độ mô phỏng.</p>
@@ -127,7 +141,7 @@ export default function LiveFunds() {
           <span>Tôi hiểu đây là chuyển tiền thật, không phải mô phỏng.</span></label>
         <div className={s.row}>
           <button className={s.primary} disabled={busy || !accepted}>{busy ? 'Đang tạo mã…' : 'Hiện mã QR để chuyển khoản'}</button>
-          <button type="button" className={s.secondary} onClick={() => choose('')} disabled={busy}>Chọn quỹ khác</button>
+          {!lockedFund && <button type="button" className={s.secondary} onClick={() => choose('')} disabled={busy}>Chọn quỹ khác</button>}
         </div>
       </form>
     </section>}
@@ -189,5 +203,5 @@ export default function LiveFunds() {
       <p>Tiền đến sau khi mã QR hết hạn nên chủ quỹ cần kiểm tra trước khi ghi nhận. <strong>Bạn không cần chuyển lại.</strong> Khoản này chưa được cộng vào tổng công khai cho đến khi kiểm tra xong.</p>
       <a className={s.secondary} href={`/funds/${order.fundId}`}>Xem trang của quỹ</a>
     </section>}
-  </main>;
+  </Wrapper>;
 }

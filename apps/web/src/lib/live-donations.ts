@@ -69,7 +69,9 @@ function database() {
 //     The release before v1 inserts into live_events positionally, so it cannot run on a
 //     v2 ledger: roll back to a v2-aware release, or restore the .pre-v2 backup only if no
 //     notification arrived since (see deploy/README.md).
-export const LIVE_SCHEMA_VERSION = 2;
+// v3: an owner's manual reconciliation decision on a notification (accept as income with its own
+//     receipt, or reject as not belonging to the fund). Decisions are final. Columns only.
+export const LIVE_SCHEMA_VERSION = 3;
 const ledgerRows = (db: DatabaseSync) => Number(db.prepare('SELECT (SELECT COUNT(*) FROM live_orders) + (SELECT COUNT(*) FROM live_events) n').get()?.n);
 function backupBefore(db: DatabaseSync, path: string, version: number) {
   if (ledgerRows(db) === 0) return;
@@ -130,6 +132,18 @@ function migrate(db: DatabaseSync, path: string) {
       db.exec(`UPDATE live_events SET amount = (SELECT COALESCE(o.received_amount, o.amount) FROM live_orders o WHERE o.id = live_events.order_id), direction = 'in'
         WHERE outcome = 'confirmed' AND amount IS NULL;
         PRAGMA user_version=2;`);
+    });
+  }
+  if (version() < 3) {
+    backupBefore(db, path, 3);
+    inTransaction(db, () => {
+      if (version() >= 3) return;
+      const columns = new Set(db.prepare('PRAGMA table_info(live_events)').all().map(c => String(c.name)));
+      for (const [name, type] of [['resolution', 'TEXT'], ['resolved_at', 'INTEGER'], ['resolver_id', 'TEXT'], ['resolution_note', 'TEXT'], ['receipt_id', 'TEXT']])
+        if (!columns.has(name)) db.exec(`ALTER TABLE live_events ADD COLUMN ${name} ${type}`);
+      db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS live_event_receipt ON live_events(receipt_id);
+        CREATE INDEX IF NOT EXISTS live_event_order ON live_events(order_id);
+        PRAGMA user_version=3;`);
     });
   }
   // Orders confirmed by this or an older release (which required an exact amount match)
@@ -206,7 +220,13 @@ export function lookupLiveOrder(token: string, now = Date.now()) {
   try {
     const row = db.prepare('SELECT * FROM live_orders WHERE token_hash=?').get(digest(token)) as Order | undefined;
     if (!row) throw new FiatError(404, 'Không tìm thấy yêu cầu.');
-    return view(row, now);
+    const result = view(row, now);
+    if (row.status === 'review') {
+      // A late payment the owner accepted counts as received for the donor too.
+      const accepted = db.prepare("SELECT amount, receipt_id FROM live_events WHERE order_id=? AND resolution='accepted' ORDER BY resolved_at LIMIT 1").get(row.id);
+      if (accepted) return { ...result, status: 'confirmed', receivedAmountVnd: String(accepted.amount), receiptId: String(accepted.receipt_id), confirmationSource: 'owner-reconciled' };
+    }
+    return result;
   } finally { db.close(); }
 }
 export function receiveLive(connectionId: string, raw: Buffer, headers: Headers, now = Date.now()) {
@@ -253,32 +273,74 @@ export function receiveLive(connectionId: string, raw: Buffer, headers: Headers,
   finally { db.close(); }
 }
 // ---- Public, unauthenticated read models. Select ONLY public columns: never the lookup
-// token hash, transfer code, parent account, full VA, bank reference or webhook payload.
+// token hash, transfer code, parent account, full VA, bank reference, owner note or webhook payload.
 const PUBLIC_RECEIPT_LIMIT = 200;
 const receiptPattern = /^PG[0-9A-F]{16}$/;
 const iso = (ms: number | null) => (ms ? new Date(ms).toISOString() : null);
+type Profile = { purpose: string | null; organizer: string | null };
+// Purpose and the owner's display name were written by the owner for donors. Read-only, optional.
+function fundProfiles(): Map<string, Profile> {
+  const map = new Map<string, Profile>();
+  if (!process.env.OWNER_DB_PATH) return map;
+  try {
+    const owners = new DatabaseSync(process.env.OWNER_DB_PATH, { readOnly: true });
+    try {
+      for (const r of owners.prepare('SELECT f.id, f.purpose, u.name FROM owner_funds f JOIN owner_users u ON u.id = f.owner_id').all())
+        map.set(String(r.id), { purpose: r.purpose == null ? null : String(r.purpose), organizer: r.name == null ? null : String(r.name) });
+    } finally { owners.close(); }
+  } catch { /* profile is optional; an older owners ledger without these columns shows none */ }
+  return map;
+}
+function fundConnectionIds(db: DatabaseSync, connection: LiveConnection) {
+  return [...new Set([connection.id, ...db.prepare('SELECT DISTINCT connection_id FROM live_orders WHERE fund_id=?').all(connection.fundId).map(r => String(r.connection_id))])];
+}
+function incomeOf(db: DatabaseSync, connection: LiveConnection, limit: number) {
+  const ids = fundConnectionIds(db, connection);
+  const marks = ids.map(() => '?').join(',');
+  const auto = db.prepare("SELECT COUNT(*) n, COALESCE(SUM(received_amount),0) total, MAX(confirmed_at) last FROM live_orders WHERE fund_id=? AND status='confirmed'").get(connection.fundId);
+  const manual = db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(amount),0) total, MAX(resolved_at) last FROM live_events WHERE resolution='accepted' AND connection_id IN (${marks})`).get(...ids);
+  const receipts = db.prepare(`SELECT * FROM (
+      SELECT receipt_id, received_amount amount, confirmed_at at, 'auto' source FROM live_orders WHERE fund_id=? AND status='confirmed'
+      UNION ALL SELECT receipt_id, amount, resolved_at at, 'manual' source FROM live_events WHERE resolution='accepted' AND connection_id IN (${marks}))
+    ORDER BY at DESC, receipt_id LIMIT ${limit}`).all(connection.fundId, ...ids);
+  const pending = db.prepare(`SELECT COUNT(*) n FROM live_events WHERE outcome NOT IN ('confirmed','outgoing') AND resolution IS NULL AND connection_id IN (${marks})`).get(...ids);
+  const rejected = db.prepare(`SELECT COUNT(*) n FROM live_events WHERE resolution='rejected' AND connection_id IN (${marks})`).get(...ids);
+  const last = Math.max(Number(auto?.last) || 0, Number(manual?.last) || 0) || null;
+  return {
+    confirmedAmountVnd: String(Number(auto?.total ?? 0) + Number(manual?.total ?? 0)),
+    confirmedCount: Number(auto?.n ?? 0) + Number(manual?.n ?? 0),
+    manualCount: Number(manual?.n ?? 0),
+    lastConfirmedAt: iso(last),
+    receipts: receipts.map(r => ({ receiptId: String(r.receipt_id), amountVnd: String(r.amount), confirmedAt: iso(Number(r.at)), status: 'confirmed' as const,
+      source: (r.source === 'manual' ? 'owner-reconciled' : 'sepay-live') as 'owner-reconciled' | 'sepay-live' })),
+    unresolvedNotificationCount: Number(pending?.n ?? 0), rejectedNotificationCount: Number(rejected?.n ?? 0),
+  };
+}
+const publicFund = (c: LiveConnection, profile?: Profile) => ({ id: c.fundId, name: c.name, bank: c.bank, holder: c.holder, lastFour: c.va.slice(-4),
+  acceptingDonations: c.enabled, verified: true as const, purpose: profile?.purpose ?? null, organizer: profile?.organizer ?? null });
+export function publicFundList(now = Date.now()) {
+  const connections = liveConnections();
+  const profiles = fundProfiles();
+  const db = database();
+  try {
+    const funds = connections.map(c => {
+      const income = incomeOf(db, c, 0);
+      return { ...publicFund(c, profiles.get(c.fundId)), confirmedAmountVnd: income.confirmedAmountVnd, confirmedCount: income.confirmedCount, lastConfirmedAt: income.lastConfirmedAt };
+    }).sort((a, b) => Number(b.acceptingDonations) - Number(a.acceptingDonations) || a.name.localeCompare(b.name, 'vi'));
+    return { funds, generatedAt: new Date(now).toISOString() };
+  } finally { db.close(); }
+}
 export function publicFundHistory(fundId: unknown, now = Date.now()) {
   if (typeof fundId !== 'string' || !uuid.test(fundId)) throw new FiatError(404, 'Không tìm thấy quỹ.');
   const connection = liveConnections().find(c => c.fundId === fundId);
   if (!connection) throw new FiatError(404, 'Không tìm thấy quỹ.');
+  const profile = fundProfiles().get(fundId);
   const db = database();
   try {
-    const totals = db.prepare("SELECT COUNT(*) n, COALESCE(SUM(received_amount),0) total, MAX(confirmed_at) last FROM live_orders WHERE fund_id=? AND status='confirmed'").get(fundId);
-    const receipts = db.prepare(`SELECT receipt_id, received_amount, confirmed_at FROM live_orders
-      WHERE fund_id=? AND status='confirmed' ORDER BY confirmed_at DESC, receipt_id LIMIT ${PUBLIC_RECEIPT_LIMIT}`).all(fundId);
-    // Incoming notifications on this fund's connections that did not confirm a request: counted,
-    // never added to the total until someone reconciles them.
-    const connectionIds = new Set([connection.id, ...db.prepare('SELECT DISTINCT connection_id FROM live_orders WHERE fund_id=?').all(fundId).map(r => String(r.connection_id))]);
-    const marks = [...connectionIds].map(() => '?').join(',');
-    const unresolved = Number(db.prepare(`SELECT COUNT(*) n FROM live_events WHERE outcome NOT IN ('confirmed','outgoing') AND connection_id IN (${marks})`).get(...connectionIds)?.n ?? 0);
+    const income = incomeOf(db, connection, PUBLIC_RECEIPT_LIMIT);
     return {
-      fund: { id: connection.fundId, name: connection.name, bank: connection.bank, holder: connection.holder, lastFour: connection.va.slice(-4), acceptingDonations: connection.enabled },
-      income: {
-        confirmedAmountVnd: String(totals?.total ?? 0), confirmedCount: Number(totals?.n ?? 0), lastConfirmedAt: iso(Number(totals?.last) || null),
-        receipts: receipts.map(r => ({ receiptId: String(r.receipt_id), amountVnd: String(r.received_amount), confirmedAt: iso(Number(r.confirmed_at)), status: 'confirmed' as const })),
-        shownCount: receipts.length, limit: PUBLIC_RECEIPT_LIMIT, unresolvedNotificationCount: unresolved,
-        source: 'sepay-live' as const,
-      },
+      fund: publicFund(connection, profile),
+      income: { ...income, shownCount: income.receipts.length, limit: PUBLIC_RECEIPT_LIMIT, source: 'sepay-live' as const },
       spending: { status: 'insufficient-data' as const, message: 'Chưa đủ dữ liệu đối soát chi' },
       generatedAt: new Date(now).toISOString(),
     };
@@ -289,8 +351,70 @@ export function publicReceipt(receiptId: unknown) {
   const db = database();
   try {
     const r = db.prepare("SELECT receipt_id, fund_id, name, bank, holder, va, received_amount, confirmed_at FROM live_orders WHERE receipt_id=? AND status='confirmed'").get(receiptId);
-    if (!r) throw new FiatError(404, 'Không tìm thấy phiếu.');
-    return { receiptId: String(r.receipt_id), kind: 'website-receipt' as const, fundId: String(r.fund_id), fundName: String(r.name), bank: String(r.bank),
-      holder: String(r.holder), lastFour: String(r.va).slice(-4), amountVnd: String(r.received_amount), confirmedAt: iso(Number(r.confirmed_at)), source: 'sepay-live' as const };
+    if (r) return { receiptId: String(r.receipt_id), kind: 'website-receipt' as const, fundId: String(r.fund_id), fundName: String(r.name), bank: String(r.bank),
+      holder: String(r.holder), lastFour: String(r.va).slice(-4), amountVnd: String(r.received_amount), confirmedAt: iso(Number(r.confirmed_at)), receivedAt: iso(Number(r.confirmed_at)), source: 'sepay-live' as const };
+    const e = db.prepare("SELECT receipt_id, connection_id, amount, created_at, resolved_at FROM live_events WHERE receipt_id=? AND resolution='accepted'").get(receiptId);
+    const c = e && liveConnections().find(c => c.id === e.connection_id);
+    if (!e || !c) throw new FiatError(404, 'Không tìm thấy phiếu.');
+    return { receiptId: String(e.receipt_id), kind: 'website-receipt' as const, fundId: c.fundId, fundName: c.name, bank: c.bank, holder: c.holder, lastFour: c.va.slice(-4),
+      amountVnd: String(e.amount), confirmedAt: iso(Number(e.resolved_at)), receivedAt: iso(Number(e.created_at)), source: 'owner-reconciled' as const };
+  } finally { db.close(); }
+}
+
+// ---- Owner reconciliation. ownerId comes from a server-side session, never from the client.
+const OUTCOME_TEXT: Record<string, string> = {
+  unmatched: 'Không khớp yêu cầu nào (thiếu mã, sai mã, sai tài khoản nhận hoặc sai số tiền với QR cũ)',
+  review: 'Tiền đến sau khi mã QR hết hạn hoặc khi quỹ đang tạm ngưng',
+  duplicate_payment: 'Chuyển thêm lần nữa vào một yêu cầu đã nhận tiền',
+  outgoing: 'Tiền ra khỏi tài khoản',
+};
+export function ownerReconciliation(ownerId: string) {
+  const connections = liveConnections().filter(c => c.ownerId === ownerId);
+  if (!connections.length) return { funds: [], items: [], outgoing: [] };
+  const db = database();
+  try {
+    const marks = connections.map(() => '?').join(',');
+    const rows = db.prepare(`SELECT e.connection_id, e.event_id, e.outcome, e.amount, e.direction, e.created_at, e.resolution, e.resolved_at, e.resolution_note, e.receipt_id,
+        o.code, o.created_at order_created_at, o.amount_mode
+      FROM live_events e LEFT JOIN live_orders o ON o.id = e.order_id
+      WHERE e.outcome <> 'confirmed' AND e.connection_id IN (${marks}) ORDER BY e.created_at DESC LIMIT 500`).all(...connections.map(c => c.id));
+    const fundOf = new Map(connections.map(c => [c.id, c]));
+    const items = rows.map(r => {
+      const c = fundOf.get(String(r.connection_id))!;
+      return { key: `${r.connection_id}:${r.event_id}`, fundId: c.fundId, fundName: c.name, eventId: String(r.event_id), outcome: String(r.outcome),
+        reason: OUTCOME_TEXT[String(r.outcome)] ?? String(r.outcome), amountVnd: r.amount == null ? null : String(r.amount), direction: r.direction == null ? null : String(r.direction),
+        receivedAt: iso(Number(r.created_at)), transferCode: r.code == null ? null : String(r.code), orderCreatedAt: iso(Number(r.order_created_at) || null),
+        resolution: r.resolution == null ? null : String(r.resolution), resolvedAt: iso(Number(r.resolved_at) || null),
+        note: r.resolution_note == null ? null : String(r.resolution_note), receiptId: r.receipt_id == null ? null : String(r.receipt_id),
+        canAccept: r.resolution == null && r.direction === 'in' && r.amount != null && Number(r.amount) > 0,
+        canReject: r.resolution == null && r.direction !== 'out' };
+    });
+    return { funds: connections.map(c => ({ id: c.fundId, name: c.name })), items: items.filter(i => i.outcome !== 'outgoing'), outgoing: items.filter(i => i.outcome === 'outgoing') };
+  } finally { db.close(); }
+}
+export function resolveLiveEvent(ownerId: string, input: Record<string, unknown>, now = Date.now()) {
+  const key = typeof input.key === 'string' ? input.key : '';
+  const [connectionId, eventId] = key.split(':');
+  if (!uuid.test(connectionId || '') || !/^\d{1,20}$/.test(eventId || '')) throw new FiatError(400, 'Khoản cần đối soát không hợp lệ.');
+  if (input.decision !== 'accept' && input.decision !== 'reject') throw new FiatError(400, 'Vui lòng chọn ghi nhận hoặc không ghi nhận.');
+  const note = typeof input.note === 'string' ? input.note.trim() : '';
+  if (note.length < 5 || note.length > 300 || /[\p{Cc}\p{Cf}]/u.test(note)) throw new FiatError(400, 'Ghi chú từ 5 đến 300 ký tự, ví dụ: khớp sao kê lúc 9:05.');
+  const connection = liveConnections().find(c => c.id === connectionId && c.ownerId === ownerId);
+  if (!connection) throw new FiatError(404, 'Không tìm thấy khoản cần đối soát.');
+  const db = database();
+  try {
+    let receiptId: string | null = null;
+    inTransaction(db, () => {
+      const e = db.prepare('SELECT outcome, amount, direction, resolution FROM live_events WHERE connection_id=? AND event_id=?').get(connectionId, eventId);
+      if (!e) throw new FiatError(404, 'Không tìm thấy khoản cần đối soát.');
+      if (e.resolution != null) throw new FiatError(409, 'Khoản này đã được đối soát trước đó.');
+      if (e.outcome === 'confirmed' || e.outcome === 'outgoing' || e.direction === 'out') throw new FiatError(409, 'Khoản này không thể đối soát ở đây.');
+      if (input.decision === 'accept' && (e.direction !== 'in' || e.amount == null || Number(e.amount) <= 0)) throw new FiatError(409, 'Khoản này thiếu số tiền nên không thể ghi nhận là tiền ủng hộ.');
+      receiptId = input.decision === 'accept' ? newReceiptId() : null;
+      const changed = db.prepare('UPDATE live_events SET resolution=?, resolved_at=?, resolver_id=?, resolution_note=?, receipt_id=? WHERE connection_id=? AND event_id=? AND resolution IS NULL')
+        .run(input.decision === 'accept' ? 'accepted' : 'rejected', now, ownerId, note, receiptId, connectionId, eventId);
+      if (Number(changed.changes) !== 1) throw new FiatError(409, 'Khoản này đã được đối soát trước đó.');
+    });
+    return { ok: true, receiptId };
   } finally { db.close(); }
 }

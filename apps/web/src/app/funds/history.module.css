@@ -29,3 +29,17 @@
   .actions { display: none; }
   .receipt, .receipt * { color: #000 !important; background: #fff !important; border-color: #999 !important; }
 }
+.list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 18px; margin-top: 24px; }
+.fundCard { background: #141d30; border: 1px solid #34415c; border-radius: 18px; padding: 22px; display: grid; gap: 12px; align-content: start; }
+.fundCard h2 { margin: 0; font-size: 22px; overflow-wrap: anywhere; }
+.fundCard p { margin: 0; font-size: 16px; line-height: 1.6; }
+.purpose { color: #d5dcea; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.verified { display: inline-flex; gap: 6px; align-items: center; font-size: 14px; font-weight: 700; color: #9be3c4; }
+.paused { color: #ffd59a; }
+.raised { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.cardActions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+.lookup { display: flex !important; flex-wrap: wrap; gap: 10px; grid-template-columns: none; }
+.lookup input { flex: 1 1 220px; min-height: 48px; font-size: 17px; text-transform: uppercase; }
+.source { font-size: 13px; color: #b7c4db; display: block; }
+details.tech { margin-top: 8px; }
+details.tech summary { cursor: pointer; font-size: 16px; font-weight: 600; min-height: 44px; display: flex; align-items: center; }
