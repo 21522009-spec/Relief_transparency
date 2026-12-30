@@ -131,7 +131,7 @@ export function createOwnerFund(token: string, input: Record<string, unknown>) {
     // No owner ID, bank identity or activation status supplied by a client is trusted.
     const result = db.prepare(`INSERT INTO owner_funds SELECT ?,?,?,?,?
       WHERE (SELECT COUNT(*) FROM owner_funds WHERE owner_id=?) < 20`).run(id, owner, name, purpose, new Date().toISOString(), owner);
-    if (!result.changes) throw new FiatError(409, 'Bản thử nghiệm giới hạn 20 quỹ mỗi tài khoản.');
+    if (!result.changes) throw new FiatError(409, 'Mỗi tài khoản tạo được tối đa 20 quỹ.');
     return { id, name, purpose, status: 'draft', bankVerified: false, canReceive: false };
   } finally { db.close(); }
 }

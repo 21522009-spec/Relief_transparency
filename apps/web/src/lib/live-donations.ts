@@ -185,13 +185,13 @@ function view(order: Order, now: number) {
 }
 export const OPEN_ORDER_TTL_MS = 24 * 60 * 60_000;
 export function createLiveOrder(input: Record<string, unknown>, now = Date.now()) {
-  if (input.acceptRealMoney !== true) throw new FiatError(400, 'Vui lòng xác nhận đây là chuyển tiền thật.');
+  if (input.acceptRealMoney !== true) throw new FiatError(400, 'Vui lòng xác nhận đã kiểm tra tên quỹ và người nhận tiền.');
   // No amountVnd → open amount (typed in the banking app). A fixed amount stays supported for older clients.
   const fixed = input.amountVnd !== undefined && input.amountVnd !== null;
   if (fixed && (typeof input.amountVnd !== 'string' || !/^[1-9]\d{0,7}$/.test(input.amountVnd) || Number(input.amountVnd) < 1000 || Number(input.amountVnd) > 10000000)) throw new FiatError(400, 'Số tiền từ 1.000 đến 10.000.000 ₫.');
   const amount = fixed ? Number(input.amountVnd) : null;
   const connection = liveConnections().find(c => c.fundId === input.fundId && c.enabled);
-  if (!connection) throw new FiatError(404, 'Quỹ chưa được mở nhận tiền thật.');
+  if (!connection) throw new FiatError(404, 'Quỹ chưa được mở nhận ủng hộ.');
   secret(connection);
   // Client supplies an unpredictable idempotency/lookup token, allowing recovery after a lost response.
   if (typeof input.lookupToken !== 'string' || !/^[a-f0-9]{64}$/.test(input.lookupToken)) throw new FiatError(400, 'Mã yêu cầu không hợp lệ.');

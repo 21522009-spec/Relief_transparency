@@ -123,7 +123,7 @@ export default function LiveFunds({ fundId: lockedFund, embedded = false }: { fu
     {!embedded && !order && !token && !selected && <section className={styles.card}><h2>Chọn quỹ bạn muốn ủng hộ</h2>
       {loadError ? <><p className={s.error}>{loadError}</p><button type="button" className={s.secondary} onClick={() => setReload(n => n + 1)}>Thử lại</button></>
         : funds === null ? <p role="status">Đang tải danh sách quỹ…</p>
-        : funds.length === 0 ? <p>Hiện chưa có quỹ nào mở nhận tiền thật. Bạn có thể quay lại sau hoặc thử chế độ mô phỏng.</p>
+        : funds.length === 0 ? <p>Hiện chưa có quỹ nào đang nhận ủng hộ. Bạn có thể quay lại sau.</p>
         : <div className={s.funds}>{funds.map(f => <article className={s.fundCard} key={f.id}>
             <h3>{f.name}</h3>
             <p>Người nhận: <strong>{f.holder}</strong></p>
@@ -136,9 +136,9 @@ export default function LiveFunds({ fundId: lockedFund, embedded = false }: { fu
     {!order && !token && selected && <section className={styles.card}><h2>{selected.name}</h2>
       <p>Người nhận: <strong>{selected.holder}</strong> · {selected.bank} · tài khoản đuôi {selected.lastFour}</p>
       <form onSubmit={create}>
-        <p className={s.warning}><strong>Đây là chuyển khoản tiền thật.</strong> Bạn sẽ tự nhập số tiền muốn ủng hộ trong ứng dụng ngân hàng. Website không tự trừ tiền của bạn.</p>
+        <p className={s.warning}><strong>Kiểm tra kỹ trước khi chuyển.</strong> Bạn sẽ tự nhập số tiền muốn ủng hộ trong ứng dụng ngân hàng. Website không tự trừ tiền của bạn.</p>
         <label className={s.check}><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)} required />
-          <span>Tôi hiểu đây là chuyển tiền thật, không phải mô phỏng.</span></label>
+          <span>Tôi đã kiểm tra tên quỹ và người nhận tiền.</span></label>
         <div className={s.row}>
           <button className={s.primary} disabled={busy || !accepted}>{busy ? 'Đang tạo mã…' : 'Hiện mã QR để chuyển khoản'}</button>
           {!lockedFund && <button type="button" className={s.secondary} onClick={() => choose('')} disabled={busy}>Chọn quỹ khác</button>}

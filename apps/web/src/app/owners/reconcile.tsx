@@ -61,7 +61,7 @@ export function Reconciliation({ onCount }: { onCount?: (n: number) => void }) {
   const pending = data.items.filter(i => !i.resolution), done = data.items.filter(i => i.resolution);
   return <>
     <section className={styles.card} id="doi-soat"><h2>Khoản chờ đối soát ({pending.length})</h2>
-      {!data.funds.length ? <p>Chưa có quỹ nào của bạn được kết nối nhận tiền thật, nên chưa có khoản nào cần đối soát.</p> : <>
+      {!data.funds.length ? <p>Chưa có quỹ nào của bạn được kết nối nhận ủng hộ, nên chưa có khoản nào cần đối soát.</p> : <>
       <p>Đây là tiền đã vào tài khoản quỹ nhưng không khớp tự động với một mã ủng hộ. Mở ứng dụng ngân hàng, đối chiếu số tiền và thời gian, rồi chọn cách xử lý. Khoản chưa xử lý <strong>không được cộng</strong> vào tổng công khai.</p>
       {message && <p role="status" style={{ background: '#1d3a30', padding: 12, borderRadius: 10 }}>{message}</p>}
       {pending.length === 0 && <p>Không có khoản nào đang chờ. Mọi tiền đến đã được xử lý.</p>}

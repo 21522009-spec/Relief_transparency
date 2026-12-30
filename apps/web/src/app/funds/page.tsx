@@ -34,6 +34,5 @@ export default function ExploreFundsPage() {
       <p>Nhập mã phiếu (bắt đầu bằng PG) hiện sau khi quỹ nhận được tiền của bạn.</p>
       <ReceiptLookup />
     </section>
-    <p><small>Muốn thử trước mà không chuyển tiền? <Link className={h.link} href="/donate">Dùng chế độ mô phỏng</Link>. Mọi số liệu mô phỏng được tách riêng, không cộng vào quỹ thật.</small></p>
   </main>;
 }

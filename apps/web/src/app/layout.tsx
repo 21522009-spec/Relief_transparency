@@ -5,14 +5,14 @@ import "./globals.css";
 import "./dashboard-theme.css";
 
 export const metadata: Metadata = {
-  title: "Relief Transparency — Public Dashboard",
-  description: "Minh bạch quyên góp: chuyển khoản ngân hàng và bằng chứng rVND thử nghiệm được phân biệt rõ ràng.",
+  title: "Relief Transparency",
+  description: "Ủng hộ quỹ cứu trợ bằng ứng dụng ngân hàng và xem công khai từng khoản quỹ đã nhận, đã chi.",
   referrer: "no-referrer",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return <html lang="vi"><body>
-    <AppNavigation ownerPortal={process.env.OWNER_PORTAL_MODE === 'public-draft'} />
+    <AppNavigation />
     <div className="app-content">{children}</div>
   </body></html>;
 }

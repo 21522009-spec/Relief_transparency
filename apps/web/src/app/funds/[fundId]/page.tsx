@@ -26,7 +26,7 @@ export default async function FundPage({ params }: { params: Promise<{ fundId: s
   const { fund, income, spending } = data;
   return <main className={styles.page}>
     <p><Link className={h.link} href="/funds">← Tất cả quỹ</Link></p>
-    <p className={styles.eyebrow}>CHI TIẾT QUỸ · VND THẬT</p>
+    <p className={styles.eyebrow}>CHI TIẾT QUỸ</p>
     <h1>{fund.name}</h1>
     <p className={`${h.verified} ${fund.acceptingDonations ? '' : h.paused}`}>{fund.acceptingDonations ? '✓ Đã xác minh tài khoản nhận · Đang nhận ủng hộ' : '⏸ Tạm ngưng nhận ủng hộ'}</p>
     {fund.purpose && <p style={{ fontSize: 17 }}>{fund.purpose}</p>}
@@ -64,13 +64,12 @@ export default async function FundPage({ params }: { params: Promise<{ fundId: s
     <section className={styles.card}><h2>Tiền chi ra</h2>
       <p><strong>{spending.message}.</strong> Website chưa có dữ liệu đầy đủ về các khoản chi từ tài khoản này, nên không hiển thị số đã chi hay số dư còn lại. Tổng đã nhận ở trên không phải là số dư khả dụng.</p>
       <p>Chứng từ chi: chưa có chứng từ nào được đăng.</p>
-      <p><Link className={h.link} href="/disbursements">Xem quy trình giải ngân VND</Link></p>
+      <p><Link className={h.link} href="/disbursements">Xem quy trình giải ngân</Link></p>
     </section>
 
     <section className={styles.card}>
-      <details className={h.tech}><summary>Xem bằng chứng kỹ thuật</summary>
+      <details className={h.tech}><summary>Về phiếu ghi nhận</summary>
         <p>Phiếu ghi nhận do website tạo từ báo có của ngân hàng qua SePay, không phải chứng từ ngân hàng. Trang không công khai tên, số tài khoản hay nội dung chuyển khoản của người gửi.</p>
-        <p>Phần blockchain của đồ án (multi-sig 3/5, Groth16) là <strong>ví dụ thử nghiệm chung</strong> bằng token rVND, không gắn với tiền của quỹ này. <Link className={h.link} href="/transparency">Xem nhật ký rVND</Link></p>
         <p><small>Dữ liệu cập nhật lúc {vnTime(data.generatedAt)}.</small></p>
       </details>
     </section>

@@ -31,7 +31,7 @@ export default function GuidePage() {
       <h3>Chuyển tiền ủng hộ</h3>
       <Steps>
         <li>Vào <Link className={h.link} href="/funds">Khám phá quỹ</Link>, đọc tên quỹ và <em>Người tổ chức</em>, rồi bấm <B>Ủng hộ</B>. Muốn xem kỹ trước thì bấm <B>Xem chi tiết</B>.</li>
-        <li>Đọc dòng “Đây là chuyển khoản tiền thật”, đánh dấu ô <B>Tôi hiểu đây là chuyển tiền thật, không phải mô phỏng</B>, rồi bấm <B>Hiện mã QR để chuyển khoản</B>.</li>
+        <li>Kiểm tra tên quỹ và tên người nhận tiền, đánh dấu ô <B>Tôi đã kiểm tra tên quỹ và người nhận tiền</B>, rồi bấm <B>Hiện mã QR để chuyển khoản</B>.</li>
         <li>Mở ứng dụng ngân hàng, chọn <B>Quét mã QR</B> và quét mã trên màn hình. Nếu bạn đang dùng chính điện thoại này: bấm <B>Tải ảnh QR về máy</B>, rồi trong ứng dụng ngân hàng chọn ảnh QR từ thư viện.</li>
         <li>Tự nhập số tiền bạn muốn ủng hộ. Kiểm tra tên người nhận đúng như trên trang, và <strong>giữ nguyên nội dung chuyển khoản</strong> (một mã bắt đầu bằng RF).</li>
         <li>Xác nhận chuyển trong ứng dụng. Để nguyên trang web: khi quỹ nhận được tiền, trang báo <em>Cảm ơn bạn! Quỹ đã nhận được tiền</em>.</li>
@@ -49,7 +49,7 @@ export default function GuidePage() {
       </Steps>
 
       <h3>Xem quỹ đã chi tiền thế nào</h3>
-      <p>Mục <Link className={h.link} href="/disbursements">Giải ngân VND</Link> cho biết từng khoản chi: ai nhận (chỉ hiện 4 số cuối tài khoản), bao nhiêu, mấy người đã duyệt, đã đối chiếu với ngân hàng chưa. Một vài từ bạn sẽ gặp:</p>
+      <p>Mục <Link className={h.link} href="/disbursements">Giải ngân</Link> cho biết từng khoản chi: ai nhận (chỉ hiện 4 số cuối tài khoản), bao nhiêu, mấy người đã duyệt, đã đối chiếu với ngân hàng chưa. Một vài từ bạn sẽ gặp:</p>
       <ul>
         <li><strong>Đã đối soát:</strong> tiền ra khỏi tài khoản quỹ đúng số đã được duyệt, sau khi đủ người duyệt.</li>
         <li><strong>Cần giải trình:</strong> có điểm chưa khớp, ví dụ chi khác số được duyệt, chi trước khi đủ người duyệt, hoặc tiền ra mà chưa có đề nghị chi. Lý do được ghi ngay bên cạnh.</li>
@@ -70,7 +70,7 @@ export default function GuidePage() {
         <li>Đăng nhập, vào <B>Tạo quỹ mới</B>, điền tên quỹ và mục đích quyên góp, bấm <B>Lưu quỹ nháp</B>.</li>
         <li>Quỹ mới chỉ là bản nháp, <strong>chưa nhận được tiền</strong>. Liên hệ người vận hành website để xác minh tài khoản ngân hàng nhận tiền của chính bạn. Khi xác minh xong, quỹ mới hiện ở trang Khám phá quỹ.</li>
       </Steps>
-      <Note warn>Bản thử nghiệm <strong>chưa có chức năng lấy lại mật khẩu</strong>. Hãy lưu mật khẩu cẩn thận. Không bao giờ gửi mật khẩu, khóa hay mã bí mật cho ai, kể cả người vận hành, và không ghi chúng vào mô tả quỹ.</Note>
+      <Note warn>Website <strong>chưa có chức năng lấy lại mật khẩu</strong>. Hãy lưu mật khẩu cẩn thận. Không bao giờ gửi mật khẩu, khóa hay mã bí mật cho ai, kể cả người vận hành, và không ghi chúng vào mô tả quỹ.</Note>
 
       <h3>Kiểm tra tiền đến</h3>
       <p>Phần lớn khoản ủng hộ được ghi nhận tự động. Chỉ những khoản không khớp mới cần bạn xử lý, ở mục <B>Khoản chờ đối soát</B>:</p>
@@ -82,7 +82,7 @@ export default function GuidePage() {
       <Note>Ghi chú ở đây chỉ bạn thấy. Đừng ghi số tài khoản hay thông tin riêng của người gửi.</Note>
 
       <h3>Chi tiền: cần nhóm 5 người duyệt</h3>
-      <Note warn>Chức năng chi tiền trên website <strong>đang chờ</strong>: chỉ mở khi quỹ có đủ 5 người duyệt. Hiện chức năng này mới chạy ở chế độ mô phỏng của bản thử nghiệm, chưa mở trên trang thật.</Note>
+      <Note warn>Chức năng chi tiền chỉ mở khi quỹ có đủ 5 người duyệt. Khi chưa mở, mục Giải ngân trong Quản lý quỹ ghi <em>Đang chờ</em>.</Note>
       <Steps>
         <li><strong>Lập nhóm duyệt.</strong> Mời 5 người bạn tin tưởng tự đăng ký tài khoản trên website. Trong mục <em>Nhóm duyệt</em>, nhập <em>Tên đăng nhập</em> của từng người rồi bấm <B>Gửi lời mời</B>. Bạn không nằm trong nhóm và không tự duyệt được.</li>
         <li><strong>Lập đề nghị chi.</strong> Khi đủ 5 người nhận lời, mở <B>Lập đề nghị chi mới</B>, điền người hoặc đơn vị nhận, ngân hàng, số tài khoản, mục đích, số tiền và thời hạn. Số tiền không được vượt số quỹ còn có thể đề nghị.</li>
@@ -145,8 +145,6 @@ export default function GuidePage() {
       <p>Đừng chuyển lại. Khoản tiền vẫn được ghi lại; nếu không khớp tự động, chủ quỹ sẽ kiểm tra và ghi nhận. Bạn có thể liên hệ chủ quỹ, kèm thời gian và số tiền đã chuyển.</p>
       <h3>Website có công khai tên hay số tài khoản của người ủng hộ không?</h3>
       <p>Không. Trang công khai không có tên, số tài khoản hay nội dung chuyển khoản của người gửi.</p>
-      <h3>Phần blockchain và “Thử mô phỏng” là gì?</h3>
-      <p>Đó là phần thử nghiệm kỹ thuật của đồ án, dùng token thử rVND, không phải tiền thật và không cộng vào quỹ thật. Bạn có thể bỏ qua nếu chỉ muốn ủng hộ.</p>
     </section>
   </main>;
 }

@@ -2,7 +2,7 @@ import styles from '../owners/portal.module.css';
 import { publicDisbursements } from '../../lib/disbursement-store';
 import { HashCheck } from './hash-check';
 export const dynamic = 'force-dynamic';
-export const metadata = { title: 'Giải ngân VND · Relief Transparency' };
+export const metadata = { title: 'Giải ngân · Relief Transparency' };
 
 const money = (v: string) => new Intl.NumberFormat('vi-VN').format(Number(v)) + ' ₫';
 const day = (v: string) => v.split('-').reverse().join('/');
@@ -20,7 +20,7 @@ function Process() {
     </ol></section>
     <section className={styles.card}><h2>Cách ghi nhận minh bạch</h2>
       <p>Chứng từ do người chuyển cung cấp sẽ được ghi là “Người chuyển đã báo chi”. Chỉ dùng nhãn xác nhận từ ngân hàng nếu có bằng chứng đối soát độc lập phù hợp.</p>
-      <p>Phê duyệt trên web là quy trình quản lý. Nó không khóa tài khoản ngân hàng và không ngăn chủ tài khoản chuyển tiền ngoài website. Multi-sig rVND áp dụng cho token thử nghiệm, không tự giải ngân VND.</p>
+      <p>Phê duyệt trên web là quy trình quản lý. Nó không khóa tài khoản ngân hàng và không ngăn chủ tài khoản chuyển tiền ngoài website.</p>
       <p>Không công khai CCCD, địa chỉ, số tài khoản đầy đủ hoặc chứng từ chưa che thông tin riêng tư.</p>
     </section>
   </>;
@@ -33,7 +33,6 @@ export default function DisbursementsPage() {
     <p>Mỗi khoản chi cần 3 trong 5 người duyệt. <a href="/huong-dan#nguoi-ung-ho" style={{ color: '#c7b8ff' }}>Các từ “Đã đối soát”, “Cần giải trình”, “Đính chính” nghĩa là gì?</a></p>
     {!data.enabled ? <aside className={styles.notice}><strong>Chờ cấu hình người phê duyệt.</strong><br />Chưa có danh sách 5 người phê duyệt. Chức năng tạo đề nghị chi, phê duyệt và ghi nhận chứng từ chưa được mở. Chưa có khoản chi VND nào được xác nhận trên trang này.</aside>
     : <>
-      <aside className={styles.notice}><strong>Mô phỏng bằng dữ liệu giả.</strong> Các đề nghị dưới đây không phải khoản chi thật và không được trừ vào quỹ thật. Chưa có khoản chi VND nào được xác nhận.</aside>
       {data.funds.map(f => <section className={styles.card} key={f.fundName}><h2>Tiền chi của {f.fundName}</h2>
         <p style={{ margin: 0 }}>Đã chi (theo báo nợ ngân hàng và sao kê chủ quỹ nộp): <strong>{money(f.spentVnd)}</strong>{f.unexplainedVnd !== '0' ? <> · trong đó <strong>cần giải trình {money(f.unexplainedVnd)}</strong></> : null} · đang chờ hoặc đã duyệt nhưng chưa đối chiếu: {money(f.committedVnd)}</p>
         {f.unexplained.length > 0 && <ul>{f.unexplained.map((x, i) => <li key={i}>Cần giải trình: {money(x.amountVnd)} {when(x.at, x.dateOnly)} · {x.reason} <small>(nguồn: {x.source === 'statement' ? 'sao kê chủ quỹ nộp' : 'báo nợ ngân hàng'})</small></li>)}</ul>}

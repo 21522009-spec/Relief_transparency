@@ -336,7 +336,7 @@ export function Disbursements() {
   const fundOf = new Map(data.myFunds.map(f => [f.fundId, f]));
   const toVote = data.proposals.filter(p => p.canVote);
   return <section className={styles.card} id="giai-ngan"><h2>Đề nghị chi và phê duyệt</h2>
-    <aside className={styles.notice} style={{ marginTop: 0 }}><strong>Mô phỏng.</strong> Đây là bản thử bằng dữ liệu giả, chưa có tiền thật nào được chi qua website. Duyệt trên website là bản ghi quản lý: nó không khóa tài khoản ngân hàng và không tự chuyển tiền.</aside>
+    <aside className={styles.notice} style={{ marginTop: 0 }}>Duyệt trên website là bản ghi quản lý: nó không khóa tài khoản ngân hàng và không tự chuyển tiền.</aside>
     {message && <p role="status" style={ok}>{message}</p>}
 
     {data.invitations.map(i => <article className={styles.fund} key={i.fundId}>
