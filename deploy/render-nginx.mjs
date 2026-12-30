@@ -11,10 +11,6 @@ map "$request_method:$request_uri" $relief_allowed {
     default 0;
     ~^GET:/donate(?:\\?.*)?$ 1;
     ~^GET:/_next/static/[a-zA-Z0-9_./-]+(?:\\?.*)?$ 1;
-    "~^GET:/api/fiat/(?:config|campaigns|summary(?:\\?campaignId=(?:relief-demo|[a-f0-9-]{36}))?)$" 1;
-    ~^POST:/api/fiat/donations$ 1;
-    "~^GET:/api/fiat/donations/[a-f0-9]{64}$" 1;
-    ~^POST:/api/webhooks/sepay$ 1;
 }
 # Reject ambiguous raw paths BEFORE nginx normalizes them; queries may be encoded.
 map $request_uri $relief_bad_path {

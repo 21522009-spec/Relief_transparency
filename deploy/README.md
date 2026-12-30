@@ -120,6 +120,15 @@ done on 30/12/2026: do not deploy again. The job reads the live ledger
 read-only and writes only `/var/lib/relief/anchors.sqlite`; never delete that
 file, since the contract only accepts the next contiguous batch.
 
+## Closing the simulation APIs (Nginx only)
+
+The simulated donation flow is removed from the code: `/api/fiat/*`, `/api/webhooks/sepay`,
+their libraries, tests and the webhook relay. Real donations use `/api/live/...` only.
+`close-simulation-routes.py` removes the matching allow lines from the live Nginx map
+without switching releases (dry run by default, `--apply` to write, rollback on a
+failed `nginx -t`). `install-anchor-release.py` and `render-nginx.mjs` apply the same
+rule, so a later install does not reopen them.
+
 ## Security and operational notes
 
 - Raw URI/method allowlist intentionally rejects extra/trailing API querystrings,

@@ -7,8 +7,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/lib/*.test.ts src/lib/*.test.tsx && node --test scripts/webhook-relay.test.mjs",
-    "relay:webhook": "node scripts/webhook-relay.mjs",
+    "test": "tsx --test src/lib/*.test.ts",
     "lint": "eslint src"
   },
   "dependencies": {

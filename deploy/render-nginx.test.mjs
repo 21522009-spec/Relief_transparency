@@ -25,12 +25,10 @@ test('raw route allowlist rejects administrative and normalization paths', () =>
   // Exercise regexes emitted in the actual config; not a substitute for nginx integration.
   const config = renderNginx('relief.example.org');
   const patterns = [...config.matchAll(/^    "?~([^"\s]+)"? 1;$/gm)].map(m => new RegExp(m[1]));
-  const allowed = patterns.slice(0, 6);
-  const bad = patterns.slice(6);
+  const allowed = patterns.slice(0, 2);
+  const bad = patterns.slice(2);
   const check = (method, path) => !bad.some(r => r.test(path)) && allowed.some(r => r.test(`${method}:${path}`));
   assert.equal(check('GET', '/donate?token=abc'), true);
-  assert.equal(check('POST', '/api/webhooks/sepay'), true);
-  assert.equal(check('GET', '/api/fiat/donations/' + 'a'.repeat(64)), true);
   assert.equal(check('GET', '/_next/static/chunks/app/donate/page-123.js'), true);
   for (const path of ['/admin', '/api/fiat/admin/donations', '/%61dmin',
     '//donate', '/x/../donate', '/donate/', '/_next/static/../../admin',
@@ -38,10 +36,11 @@ test('raw route allowlist rejects administrative and normalization paths', () =>
     assert.equal(check('GET', path), false, path);
   }
   assert.equal(check('POST', '/donate'), false);
-  assert.equal(check('GET', '/api/fiat/campaigns'), true);
-  assert.equal(check('GET', '/api/fiat/summary?campaignId=relief-demo'), true);
-  assert.equal(check('GET', '/api/fiat/summary?campaignId=550e8400-e29b-41d4-a716-446655440000'), true);
-  assert.equal(check('GET', '/api/fiat/summary?campaignId=foo'), false);
+  // The simulated donation flow was removed: none of its routes is open any more.
+  for (const [method, path] of [['GET', '/api/fiat/campaigns'], ['GET', '/api/fiat/config'], ['GET', '/api/fiat/summary?campaignId=relief-demo'],
+    ['POST', '/api/fiat/donations'], ['GET', '/api/fiat/donations/' + 'a'.repeat(64)], ['POST', '/api/webhooks/sepay']]) {
+    assert.equal(check(method, path), false, `${method} ${path}`);
+  }
   assert.equal(check('POST', '/api/fiat/admin/campaigns'), false);
   assert.equal(check('POST', '/api/fiat/admin/campaign-transfers'), false);
 });

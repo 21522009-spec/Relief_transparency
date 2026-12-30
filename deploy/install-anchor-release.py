@@ -16,8 +16,9 @@ What it does, in order:
   1. Checks the service (public-draft, no DISBURSEMENT_*), the build (guide present, removed pages absent),
      that this Node can run the job's TypeScript, and the two secret files' ownership.
   2. Online backup of /var/lib/relief/live-donations.sqlite. The ledger schema does not change (v3).
-  3. Nginx: removes the two allowlist lines for pages this build no longer has (/transparency,
-     /blockchain-evidence.json). Nothing is added: receipts and the public receipt API are already open.
+  3. Nginx: removes the allowlist lines for what this build no longer has (/transparency,
+     /blockchain-evidence.json, and the simulation APIs /api/fiat/* and /api/webhooks/sepay, with the same
+     filter as close-simulation-routes.py). Nothing is added: receipts and the receipt API are already open.
   4. Copies the release; besides .next it also brings apps/web/src and apps/web/scripts, which the
      anchor job runs from (the old installers only copied .next).
   5. Writes /etc/relief/anchor.env if missing (chain id, paths, key file, RPC URL file; no secret values),
@@ -28,7 +29,7 @@ What it does, in order:
 On any failure it restores Nginx and the previous release and removes what it added.
 """
 from pathlib import Path
-import grp, os, re, shutil, sqlite3, subprocess, sys
+import grp, importlib.util, os, re, shutil, sqlite3, subprocess, sys
 
 def run(*args): subprocess.run(args, check=True)
 
@@ -116,6 +117,10 @@ for line in stale:
     assert new.count(line) <= 1, f'unexpected duplicate {line!r}'
     new = new.replace(line, '')
 removed = [l.strip() for l in stale if l in old]
+spec = importlib.util.spec_from_file_location('close_simulation_routes', here / 'close-simulation-routes.py')
+closer = importlib.util.module_from_spec(spec); spec.loader.exec_module(closer)
+new, closed = closer.close_simulation(new)
+removed += closed
 
 existing_units = {dst: dst.exists() for dst in units}
 for dst, src in units.items():
