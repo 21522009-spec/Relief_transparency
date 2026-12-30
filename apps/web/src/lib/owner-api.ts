@@ -2,10 +2,10 @@ import { FiatError } from './fiat-error';
 import { guardLocal, readBody } from './fiat-security';
 import { createOwnerFund, limitOwnerAttempts, loginOwner, logoutOwner, ownerEnabled, ownerOverview, registerOwner, sessionOwner } from './owner-store';
 import { ownerReconciliation, resolveLiveEvent } from './live-donations';
-import { addVoucher, cancelProposal, classifyOutflow, importStatement, disbursementEnabled, createProposal, disbursementOverview, editProposal, inviteApprover, reportTransfer, respondInvitation, revokeInvitation, voteProposal, withdrawVoucher } from './disbursement-store';
+import { addVoucher, cancelProposal, classifyOutflow, correctOutflow, importStatement, disbursementEnabled, createProposal, disbursementOverview, editProposal, inviteApprover, reportTransfer, respondInvitation, revokeInvitation, voteProposal, withdrawVoucher } from './disbursement-store';
 import { VOUCHER_MAX_BYTES } from './voucher-file';
 
-const DISBURSEMENT_OPS = { invite: inviteApprover, revoke: revokeInvitation, respond: respondInvitation, create: createProposal, edit: editProposal, vote: voteProposal, cancel: cancelProposal, report: reportTransfer, 'withdraw-voucher': withdrawVoucher, 'classify-outflow': classifyOutflow } as const;
+const DISBURSEMENT_OPS = { invite: inviteApprover, revoke: revokeInvitation, respond: respondInvitation, create: createProposal, edit: editProposal, vote: voteProposal, cancel: cancelProposal, report: reportTransfer, 'withdraw-voucher': withdrawVoucher, 'classify-outflow': classifyOutflow, 'correct-outflow': correctOutflow } as const;
 // Raw file upload (not JSON): the body is the file itself, limited while it streams in.
 async function readFile(request: Request, tooBig = 'File lớn hơn 2 MB. Hãy chụp lại với độ phân giải thấp hơn hoặc cắt bớt phần thừa.') {
   const declared = request.headers.get('content-length');

@@ -34,8 +34,8 @@ Trên Azure, trang `/disbursements` vẫn chỉ giải thích trạng thái ch�
   - **Không thuộc quỹ** (ví dụ chi cá nhân trên cùng tài khoản): công khai chỉ số khoản; nhóm duyệt thấy đủ số tiền và căn cứ.
 - Số liệu: đề nghị đã báo chi giữ chỗ bằng số được duyệt cho đến khi khớp; sau đó dùng số tiền ra thật thay vào, nên không bị trừ hai lần. Tiền ra cần giải trình cũng trừ đúng một lần. Còn có thể đề nghị = đã nhận − đang chờ/đã duyệt − đã báo chi chưa khớp − đã chi theo báo nợ.
 - Trang công khai `/disbursements` hiện cho mỗi quỹ: đã chi theo báo nợ, phần cần giải trình, số khoản không thuộc quỹ và chưa phân loại; với mỗi đề nghị: kết quả đối chiếu, nguồn và thời điểm kiểm tra. Không hiện căn cứ, mã SePay hay số tiền của khoản không thuộc quỹ. Trang quỹ `/funds/<mã>` vẫn ghi “Chưa đủ dữ liệu đối soát chi”.
-- Phân loại và trạng thái không sửa hay xóa được (trigger). Sửa sai cần một bước bổ sung chưa làm.
-- Chưa làm: sửa sai phân loại bằng bản ghi bổ sung, một khoản chi chia nhiều lần chuyển, đổi thành viên nhóm, xác minh danh tính 5 người duyệt.
+- Phân loại không xóa được. Sửa sai bằng đính chính, xem mục dưới.
+- Chưa làm: một khoản chi chia nhiều lần chuyển, đổi thành viên nhóm, xác minh danh tính 5 người duyệt.
 
 **Cập nhật 30/12/2026, kiểm tra trên Azure:** sổ thật chỉ có 2 khoản tiền vào. Duy chuyển thử một khoản ra, nhưng sau 8 phút SePay vẫn không hiện khoản đó. Nhiều khả năng kết nối BIDV qua tài khoản ảo (VA) chỉ thấy tiền vào; điều này chưa được SePay xác nhận.
 
@@ -65,3 +65,12 @@ Trên Azure, trang `/disbursements` vẫn chỉ giải thích trạng thái ch�
 ## Giới hạn phải giữ rõ
 
 Phê duyệt trên website không khóa tài khoản BIDV. Chủ tài khoản vẫn có thể chuyển ngoài hệ thống. Smart contract multi-sig chỉ kiểm soát rVND thử nghiệm; không thể tuyên bố nó giữ hoặc giải ngân VND. Kết nối SePay đang dùng là báo có; chưa có đối soát tiền ra độc lập.
+
+**Cập nhật 30/12/2026, đính chính phân loại tiền ra, chỉ mô phỏng** (`correctOutflow` trong `disbursement-store.ts`, test `correction.test.ts`).
+- Chủ quỹ bấm “Đính chính” ở khoản đã phân loại, chọn phân loại đúng và ghi lý do (10–300 ký tự). **Lý do hiện công khai**; căn cứ cũ chỉ chủ quỹ và nhóm duyệt thấy.
+- Phân loại cũ không bị xóa: trước khi đổi, toàn bộ giá trị cũ được ghi vào `disb_outflow_corrections` (chỉ thêm, không sửa, không xóa). Trigger chỉ cho đổi `disb_outflows` khi khớp đúng một bản ghi đính chính có cả giá trị cũ lẫn mới; số tiền và thời điểm của khoản tiền ra không bao giờ đổi được.
+- Đề nghị chi mất khoản tiền ra quay về “Người chuyển đã báo chi” (chờ đối chiếu); đề nghị mới được gắn thì áp dụng lại luật bước C (đúng số, sau khi đủ duyệt). Lịch sử của đề nghị ghi lại cả hai việc.
+- Số liệu tính lại theo phân loại hiện tại. Nếu tách khoản tiền ra khỏi một đề nghị và ghi là “Cần giải trình”, đề nghị đó vẫn giữ chỗ số được duyệt cho đến khi khớp với khoản khác, nên số “còn có thể đề nghị” có thể về 0.
+- Mỗi khoản tiền ra đính chính tối đa 3 lần. Không đính chính được nếu phân loại mới giống phân loại hiện tại.
+- Trang công khai `/disbursements` liệt kê mọi lần đính chính: số tiền, thời điểm tiền ra, từ gì sang gì (kèm người nhận của đề nghị) và lý do. Khoản đổi sang hoặc từ “Không thuộc quỹ” cũng hiện số tiền, vì nó đã hoặc sẽ thuộc chi tiêu của quỹ.
+- Chưa có: nhóm duyệt cùng xác nhận một lần đính chính.

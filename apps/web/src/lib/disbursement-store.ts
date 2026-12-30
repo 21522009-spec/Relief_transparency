@@ -40,7 +40,7 @@ function database() {
     if (other && resolve(other) === path) throw new FiatError(503, 'Sổ đề nghị chi phải là file riêng.');
   mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
-  const allowed = new Set(['disb_members', 'disb_proposals', 'disb_versions', 'disb_votes', 'disb_log', 'disb_vouchers', 'disb_outflows', 'disb_statements', 'disb_statement_lines']);
+  const allowed = new Set(['disb_members', 'disb_proposals', 'disb_versions', 'disb_votes', 'disb_log', 'disb_vouchers', 'disb_outflows', 'disb_statements', 'disb_statement_lines', 'disb_outflow_corrections']);
   if (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().some(r => !allowed.has(String(r.name)))) {
     db.close(); throw new FiatError(503, 'Sổ đề nghị chi phải là file riêng.');
   }
@@ -79,7 +79,23 @@ function database() {
       kind TEXT NOT NULL CHECK(kind IN ('proposal','unexplained','not-fund')), proposal_id TEXT UNIQUE REFERENCES disb_proposals(id),
       status TEXT NOT NULL CHECK(status IN ('reconciled','needs_explanation','not-fund')), reason TEXT,
       note TEXT NOT NULL, classified_by TEXT NOT NULL, classified_at INTEGER NOT NULL);
-    CREATE TRIGGER IF NOT EXISTS disb_outflows_final_u BEFORE UPDATE ON disb_outflows BEGIN SELECT RAISE(ABORT,'outflow classification is final'); END;
+    -- A classification changes only through a correction recorded first, with the old values,
+    -- and the update must carry exactly the correction's new values. Corrections are append-only.
+    CREATE TABLE IF NOT EXISTS disb_outflow_corrections (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL REFERENCES disb_outflows(event_key), fund_id TEXT NOT NULL,
+      old_kind TEXT NOT NULL, old_proposal_id TEXT, old_status TEXT NOT NULL, old_reason TEXT, old_note TEXT NOT NULL, old_classified_by TEXT NOT NULL, old_classified_at INTEGER NOT NULL,
+      new_kind TEXT NOT NULL, new_proposal_id TEXT, new_status TEXT NOT NULL, new_reason TEXT, reason TEXT NOT NULL, corrected_by TEXT NOT NULL, corrected_at INTEGER NOT NULL,
+      UNIQUE(event_key, old_classified_at));
+    CREATE TRIGGER IF NOT EXISTS disb_corrections_append_u BEFORE UPDATE ON disb_outflow_corrections BEGIN SELECT RAISE(ABORT,'corrections are append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS disb_corrections_append_d BEFORE DELETE ON disb_outflow_corrections BEGIN SELECT RAISE(ABORT,'corrections are append-only'); END;
+    DROP TRIGGER IF EXISTS disb_outflows_final_u;
+    CREATE TRIGGER IF NOT EXISTS disb_outflows_corrected_only BEFORE UPDATE ON disb_outflows
+      WHEN NOT EXISTS (SELECT 1 FROM disb_outflow_corrections c WHERE c.event_key=OLD.event_key AND c.old_classified_at=OLD.classified_at
+        AND c.old_kind=OLD.kind AND c.old_proposal_id IS OLD.proposal_id AND c.old_status=OLD.status
+        AND c.corrected_at=NEW.classified_at AND c.new_kind=NEW.kind AND c.new_proposal_id IS NEW.proposal_id AND c.new_status=NEW.status
+        AND c.new_reason IS NEW.reason AND c.reason=NEW.note AND c.corrected_by=NEW.classified_by)
+        OR NEW.event_key<>OLD.event_key OR NEW.fund_id<>OLD.fund_id OR NEW.amount IS NOT OLD.amount OR NEW.event_at<>OLD.event_at
+      BEGIN SELECT RAISE(ABORT,'outflow classification is final'); END;
     CREATE TRIGGER IF NOT EXISTS disb_outflows_final_d BEFORE DELETE ON disb_outflows BEGIN SELECT RAISE(ABORT,'outflow classification is final'); END;
     CREATE TABLE IF NOT EXISTS disb_statements (
       id TEXT PRIMARY KEY, fund_id TEXT NOT NULL, sha256 TEXT NOT NULL, period_from TEXT, period_to TEXT,
@@ -367,6 +383,26 @@ export function reportTransfer(userId: string, input: Record<string, unknown>, n
 // automatically and nothing is made to look regular: a different amount or a transfer before the
 // approval is recorded as "Cần giải trình" with the reason, never as reconciled.
 const OUTFLOW_KINDS = ['proposal', 'unexplained', 'not-fund'];
+type OutflowEvent = { key: string; amountVnd: number | null; atMs: number; dateOnly: boolean };
+// Decides what an outflow means for the fund and, when it is matched to a proposal, moves that
+// proposal to "reconciled" or "needs explanation". Shared by first classification and correction.
+function decide(db: DatabaseSync, fund: Fund, event: OutflowEvent, kind: unknown, proposalId: unknown, userId: string, now: number) {
+  if (!OUTFLOW_KINDS.includes(String(kind))) throw new FiatError(400, 'Hãy chọn cách phân loại khoản tiền ra.');
+  if (kind !== 'not-fund' && (event.amountVnd == null || event.amountVnd <= 0)) throw new FiatError(409, 'Khoản này thiếu số tiền nên chưa thể tính vào chi của quỹ.');
+  if (kind !== 'proposal') return { proposalId: null, status: kind === 'not-fund' ? 'not-fund' : 'needs_explanation', reason: kind === 'unexplained' ? 'Tiền ra của quỹ chưa gắn với đề nghị chi nào' : null };
+  const p = proposal(db, proposalId);
+  if (p.fund_id !== fund.id) throw new FiatError(404, 'Không tìm thấy đề nghị chi.');
+  if (p.status !== 'reported') throw new FiatError(409, 'Chỉ khớp được với đề nghị đã đủ duyệt, đã báo chi và chưa gắn khoản tiền ra nào.');
+  const approved = Number(db.prepare('SELECT amount FROM disb_versions WHERE proposal_id=? AND version=?').get(p.id, p.version)?.amount);
+  let reason: string | null = null;
+  // A statement line may carry only a date: then only a day before approval counts as early.
+  if (event.dateOnly ? vnDate(event.atMs) < vnDate(Number(p.approved_at)) : event.atMs < Number(p.approved_at)) reason = 'Tiền ra trước khi đề nghị đủ 3 người duyệt';
+  else if (event.amountVnd !== approved) reason = `Số tiền ra (${new Intl.NumberFormat('vi-VN').format(event.amountVnd!)} ₫) khác số được duyệt (${new Intl.NumberFormat('vi-VN').format(approved)} ₫)`;
+  const status = reason ? 'needs_explanation' : 'reconciled';
+  db.prepare("UPDATE disb_proposals SET status=?, updated_at=? WHERE id=? AND status='reported'").run(status, now, p.id);
+  log(db, fund.id, String(p.id), userId, reason ? 'outflow_mismatch' : 'outflow_matched', Number(p.version), now);
+  return { proposalId: String(p.id), status, reason };
+}
 export function classifyOutflow(userId: string, input: Record<string, unknown>, now = Date.now()) {
   const fund = ownFund(userId, input.fundId);
   if (!OUTFLOW_KINDS.includes(String(input.kind))) throw new FiatError(400, 'Hãy chọn cách phân loại khoản tiền ra.');
@@ -376,29 +412,62 @@ export function classifyOutflow(userId: string, input: Record<string, unknown>, 
     return tx(db, () => {
       const event = outflowsOf(db, fund.id, true).find(e => e.key === input.key);
       if (!event) throw new FiatError(404, 'Không tìm thấy khoản tiền ra của quỹ này.');
-      if (input.kind !== 'not-fund' && (event.amountVnd == null || event.amountVnd <= 0)) throw new FiatError(409, 'Khoản này thiếu số tiền nên chưa thể tính vào chi của quỹ.');
-      const at = event.atMs;
-      if (db.prepare('SELECT 1 FROM disb_outflows WHERE event_key=?').get(event.key)) throw new FiatError(409, 'Khoản tiền ra này đã được phân loại.');
-      let proposalId: string | null = null, status = input.kind === 'not-fund' ? 'not-fund' : 'needs_explanation';
-      let reason: string | null = input.kind === 'unexplained' ? 'Tiền ra của quỹ chưa gắn với đề nghị chi nào' : null;
-      if (input.kind === 'proposal') {
-        const p = proposal(db, input.proposalId);
-        if (p.fund_id !== fund.id) throw new FiatError(404, 'Không tìm thấy đề nghị chi.');
-        if (p.status !== 'reported') throw new FiatError(409, 'Chỉ khớp được với đề nghị đã đủ duyệt, đã báo chi và chưa gắn khoản tiền ra nào.');
-        const approved = Number(db.prepare('SELECT amount FROM disb_versions WHERE proposal_id=? AND version=?').get(p.id, p.version)?.amount);
-        proposalId = String(p.id);
-        // A statement line may carry only a date: then only a day before approval counts as early.
-        if (event.dateOnly ? vnDate(at) < vnDate(Number(p.approved_at)) : at < Number(p.approved_at)) reason = 'Tiền ra trước khi đề nghị đủ 3 người duyệt';
-        else if (event.amountVnd !== approved) reason = `Số tiền ra (${new Intl.NumberFormat('vi-VN').format(event.amountVnd!)} ₫) khác số được duyệt (${new Intl.NumberFormat('vi-VN').format(approved)} ₫)`;
-        status = reason ? 'needs_explanation' : 'reconciled';
-        db.prepare("UPDATE disb_proposals SET status=?, updated_at=? WHERE id=? AND status='reported'").run(status, now, p.id);
-        log(db, fund.id, proposalId, userId, reason ? 'outflow_mismatch' : 'outflow_matched', Number(p.version), now);
-      } else log(db, fund.id, null, userId, input.kind === 'unexplained' ? 'outflow_unexplained' : 'outflow_not_fund', null, now);
+      if (db.prepare('SELECT 1 FROM disb_outflows WHERE event_key=?').get(event.key)) throw new FiatError(409, 'Khoản tiền ra này đã được phân loại. Nếu phân loại sai, hãy dùng nút Đính chính.');
+      const d = decide(db, fund, event, input.kind, input.proposalId, userId, now);
+      if (input.kind !== 'proposal') log(db, fund.id, null, userId, input.kind === 'unexplained' ? 'outflow_unexplained' : 'outflow_not_fund', null, now);
       db.prepare('INSERT INTO disb_outflows VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-        .run(event.key, fund.id, event.amountVnd, at, String(input.kind), proposalId, status, reason, note, userId, now);
-      return { ok: true, status, statusText: STATUS_TEXT[status] ?? 'Không thuộc quỹ', reason };
+        .run(event.key, fund.id, event.amountVnd, event.atMs, String(input.kind), d.proposalId, d.status, d.reason, note, userId, now);
+      return { ok: true, status: d.status, statusText: STATUS_TEXT[d.status] ?? 'Không thuộc quỹ', reason: d.reason };
     });
   } finally { db.close(); }
+}
+export const MAX_CORRECTIONS = 3;
+// Correcting a wrong classification never erases it: the old values go into an append-only
+// correction record with a public reason, then the classification is replaced. A proposal that
+// loses its outflow goes back to "reported" (waiting for the bank match).
+export function correctOutflow(userId: string, input: Record<string, unknown>, now = Date.now()) {
+  const fund = ownFund(userId, input.fundId);
+  if (!OUTFLOW_KINDS.includes(String(input.kind))) throw new FiatError(400, 'Hãy chọn cách phân loại mới.');
+  const reason = text(input.reason, 10, 300, 'Hãy ghi lý do đính chính, từ 10 đến 300 ký tự. Lý do này hiện công khai.');
+  const db = database();
+  try {
+    return tx(db, () => {
+      const old = db.prepare('SELECT * FROM disb_outflows WHERE event_key=? AND fund_id=?').get(String(input.key ?? ''), fund.id);
+      if (!old) throw new FiatError(404, 'Khoản tiền ra này chưa được phân loại nên không cần đính chính.');
+      const done = Number(db.prepare('SELECT COUNT(*) n FROM disb_outflow_corrections WHERE event_key=?').get(old.event_key)?.n);
+      if (done >= MAX_CORRECTIONS) throw new FiatError(409, `Khoản này đã đính chính ${MAX_CORRECTIONS} lần, không đính chính thêm được. Hãy giải trình với nhóm duyệt.`);
+      if (input.kind === old.kind && (input.kind !== 'proposal' || input.proposalId === old.proposal_id)) throw new FiatError(400, 'Phân loại mới giống phân loại hiện tại.');
+      const event = outflowsOf(db, fund.id, true).find(e => e.key === old.event_key)
+        ?? { key: String(old.event_key), amountVnd: old.amount == null ? null : Number(old.amount), atMs: Number(old.event_at), dateOnly: false };
+      const at = Math.max(now, Number(old.classified_at) + 1);
+      if (old.proposal_id != null) {
+        db.prepare("UPDATE disb_proposals SET status='reported', updated_at=? WHERE id=? AND status IN ('reconciled','needs_explanation')").run(at, old.proposal_id);
+        log(db, fund.id, String(old.proposal_id), userId, 'outflow_released', null, at);
+      }
+      const d = decide(db, fund, event, input.kind, input.proposalId, userId, at);
+      db.prepare(`INSERT INTO disb_outflow_corrections(event_key,fund_id,old_kind,old_proposal_id,old_status,old_reason,old_note,old_classified_by,old_classified_at,
+          new_kind,new_proposal_id,new_status,new_reason,reason,corrected_by,corrected_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(old.event_key, fund.id, old.kind, old.proposal_id, old.status, old.reason, old.note, old.classified_by, old.classified_at,
+          String(input.kind), d.proposalId, d.status, d.reason, reason, userId, at);
+      db.prepare('UPDATE disb_outflows SET kind=?, proposal_id=?, status=?, reason=?, note=?, classified_by=?, classified_at=? WHERE event_key=?')
+        .run(String(input.kind), d.proposalId, d.status, d.reason, reason, userId, at, old.event_key);
+      log(db, fund.id, null, userId, 'outflow_corrected', null, at);
+      return { ok: true, status: d.status, statusText: STATUS_TEXT[d.status] ?? 'Không thuộc quỹ', reason: d.reason, correctionsLeft: MAX_CORRECTIONS - done - 1 };
+    });
+  } finally { db.close(); }
+}
+// What each correction changed, in words. Amounts are included: a correction always involves
+// a classification that was, or becomes, part of the fund's spending.
+const CLASS_TEXT = (status: unknown) => status === 'reconciled' ? 'Đã đối soát' : status === 'not-fund' ? 'Không thuộc quỹ' : 'Cần giải trình';
+function correctionsOf(db: DatabaseSync, fundId: string) {
+  const rows = db.prepare(`SELECT c.*, o.amount, o.event_at, l.has_time FROM disb_outflow_corrections c JOIN disb_outflows o ON o.event_key=c.event_key
+    LEFT JOIN disb_statement_lines l ON l.event_key=c.event_key WHERE c.fund_id=? ORDER BY c.id DESC LIMIT 500`).all(fundId);
+  const ids = [...new Set(rows.flatMap(r => [r.old_proposal_id, r.new_proposal_id]).filter(x => x != null).map(String))];
+  const names = new Map(ids.length ? db.prepare(`SELECT p.id, v.recipient_name FROM disb_proposals p JOIN disb_versions v ON v.proposal_id=p.id AND v.version=p.version
+    WHERE p.id IN (${ids.map(() => '?').join(',')})`).all(...ids).map(r => [String(r.id), String(r.recipient_name)]) : []);
+  const describe = (status: unknown, proposalId: unknown) => CLASS_TEXT(status) + (proposalId != null ? ` (đề nghị chi cho ${names.get(String(proposalId)) ?? '?'})` : '');
+  return rows.map(r => ({ key: String(r.event_key), at: iso(r.corrected_at), amountVnd: r.amount == null ? null : String(r.amount), eventAt: iso(r.event_at), dateOnly: r.has_time === 0,
+    from: describe(r.old_status, r.old_proposal_id), to: describe(r.new_status, r.new_proposal_id), reason: String(r.reason), oldNote: String(r.old_note) }));
 }
 function matchesOf(db: DatabaseSync, proposalIds: string[]) {
   type Match = { amountVnd: string | null; at: string | null; dateOnly: boolean; source: 'bank' | 'statement'; reason: string | null; checkedAt: string | null; status: string };
@@ -418,6 +487,8 @@ function outflowsOf(db: DatabaseSync, fundId: string, forOwner = false) {
   const lines = db.prepare(`SELECT l.*, s.imported_at FROM disb_statement_lines l JOIN disb_statements s ON s.id=l.statement_id
     WHERE l.fund_id=? ORDER BY l.event_at DESC LIMIT 2000`).all(fundId);
   const bank = fundOutflows(fundId);
+  const fixes = new Map<string, ReturnType<typeof correctionsOf>>();
+  for (const c of correctionsOf(db, fundId)) fixes.set(c.key, [...(fixes.get(c.key) ?? []), c]);
   const pair = (refHash: unknown, amount: unknown) => `${refHash}|${amount}`;
   const lineByPair = new Map(lines.map(l => [pair(l.ref_hash, l.amount), l]));
   const bankPairs = new Set(bank.map(e => pair(e.refHash, e.amountVnd)));
@@ -432,7 +503,9 @@ function outflowsOf(db: DatabaseSync, fundId: string, forOwner = false) {
     const c = classified.get(e.key);
     return { ...e, at: iso(e.atMs), kind: c ? String(c.kind) : null, status: c ? String(c.status) : null,
       reason: c?.reason == null ? null : String(c.reason), proposalId: c?.proposal_id == null ? null : String(c.proposal_id),
-      note: c ? String(c.note) : null, classifiedAt: c ? iso(c.classified_at) : null };
+      note: c ? String(c.note) : null, classifiedAt: c ? iso(c.classified_at) : null,
+      corrections: (fixes.get(e.key) ?? []).map(({ at, from, to, reason, oldNote }) => ({ at, from, to, reason, oldNote })),
+      correctionsLeft: c ? MAX_CORRECTIONS - (fixes.get(e.key)?.length ?? 0) : 0 };
   });
 }
 
@@ -567,7 +640,7 @@ const iso = (ms: unknown) => (ms == null ? null : new Date(Number(ms)).toISOStri
 const LOG_TEXT: Record<string, string> = {
   created: 'Lập đề nghị', edited: 'Sửa nội dung (các lượt duyệt cũ không còn hiệu lực)', approved_vote: 'Duyệt', rejected_vote: 'Từ chối',
   quorum_reached: 'Đủ 3 người duyệt', rejected: 'Bị từ chối (không còn đủ người để duyệt)', cancelled: 'Hủy đề nghị', expired: 'Quá thời hạn',
-  reported: 'Chủ tài khoản báo đã chuyển', outflow_matched: 'Khớp với báo nợ ngân hàng', outflow_unexplained: 'Tiền ra chưa có đề nghị chi', outflow_not_fund: 'Tiền ra không thuộc quỹ', outflow_mismatch: 'Gắn với báo nợ ngân hàng nhưng cần giải trình', voucher_added: 'Đăng chứng từ', voucher_withdrawn: 'Gỡ chứng từ khỏi trang công khai', statement_imported: 'Nhập sao kê ngân hàng',
+  reported: 'Chủ tài khoản báo đã chuyển', outflow_matched: 'Khớp với báo nợ ngân hàng', outflow_unexplained: 'Tiền ra chưa có đề nghị chi', outflow_not_fund: 'Tiền ra không thuộc quỹ', outflow_mismatch: 'Gắn với báo nợ ngân hàng nhưng cần giải trình', voucher_added: 'Đăng chứng từ', voucher_withdrawn: 'Gỡ chứng từ khỏi trang công khai', statement_imported: 'Nhập sao kê ngân hàng', outflow_released: 'Đính chính: khoản tiền ra không còn gắn với đề nghị này', outflow_corrected: 'Đính chính phân loại tiền ra',
 };
 export function disbursementOverview(userId: string, now = Date.now()) {
   if (!disbursementEnabled()) return { enabled: false as const };
@@ -654,6 +727,7 @@ export function publicDisbursements(now = Date.now()) {
         return { fundName: names.get(id)?.name ?? 'Quỹ', spentVnd: String(m.spentVnd), unexplainedVnd: String(m.unexplainedVnd), committedVnd: String(m.committedVnd + m.reportedVnd),
           unexplained: o.filter(x => x.status === 'needs_explanation' && !x.proposalId).map(x => ({ amountVnd: String(x.amountVnd), at: x.at, dateOnly: x.dateOnly, source: x.source, reason: x.reason })),
           notFundCount: o.filter(x => x.status === 'not-fund').length, unclassifiedCount: o.filter(x => !x.status).length,
+          corrections: correctionsOf(db, id).map(({ at, amountVnd, eventAt, dateOnly, from, to, reason }) => ({ at, amountVnd, eventAt, dateOnly, from, to, reason })),
           statements: statementsOf(db, id).map(({ periodFrom, periodTo, importedAt, accountMatch, newLines }) => ({ periodFrom, periodTo, importedAt, accountMatch, newLines })) };
       }),
       proposals: rows.map(r => ({ id: String(r.id).slice(0, 8), fundName: funds.get(String(r.fund_id))?.name ?? 'Quỹ', status: String(r.status), statusText: STATUS_TEXT[String(r.status)],

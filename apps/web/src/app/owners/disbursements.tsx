@@ -4,7 +4,8 @@ import styles from './portal.module.css';
 import { HashCheck } from '../disbursements/hash-check';
 
 type Member = { userId: string; username: string; name: string; status: string };
-type Outflow = { key: string; source: 'bank' | 'statement'; eventId: string | null; description: string | null; importedAt: string | null; dateOnly: boolean; amountVnd: number | null; at: string | null; kind: string | null; status: string | null; reason: string | null; proposalId: string | null; note: string | null; classifiedAt: string | null };
+type Outflow = { key: string; source: 'bank' | 'statement'; eventId: string | null; description: string | null; importedAt: string | null; dateOnly: boolean; amountVnd: number | null; at: string | null; kind: string | null; status: string | null; reason: string | null; proposalId: string | null; note: string | null; classifiedAt: string | null;
+  corrections: { at: string | null; from: string; to: string; reason: string; oldNote: string }[]; correctionsLeft: number };
 type Figures = { incomeVnd: number; committedVnd: number; reportedVnd: number; spentVnd: number; unexplainedVnd: number; availableVnd: number; outflows: Outflow[]; statements: Statement[] };
 type Statement = { id: string; sha256: string; periodFrom: string | null; periodTo: string | null; newLines: number; accountMatch: boolean | null; importedAt: string | null };
 type MyFund = Figures & { fundId: string; name: string; accountLastFour: string | null; incomeKnown: boolean; ready: boolean; members: Member[] };
@@ -185,17 +186,21 @@ const KIND_TEXT: Record<string, string> = { proposal: 'Khớp với một đề 
 function Figures({ f }: { f: Figures }) {
   return <p style={{ margin: 0 }}>Đã nhận {money(f.incomeVnd)} · Đang chờ hoặc đã duyệt {money(f.committedVnd)} · Đã báo chi, chờ đối chiếu ngân hàng {money(f.reportedVnd)} · Đã chi theo báo nợ {money(f.spentVnd)}{f.unexplainedVnd ? <> (trong đó <strong>cần giải trình {money(f.unexplainedVnd)}</strong>)</> : null} · <strong>Còn có thể đề nghị {money(Math.max(0, f.availableVnd))}</strong></p>;
 }
-function Classify({ o, fundId, proposals, done, cancel }: { o: Outflow; fundId: string; proposals: Proposal[]; done: (m: string) => void; cancel: () => void }) {
-  const candidates = proposals.filter(p => p.fundId === fundId && p.status === 'reported')
+function Classify({ o, fundId, proposals, done, cancel, fix = false }: { o: Outflow; fundId: string; proposals: Proposal[]; done: (m: string) => void; cancel: () => void; fix?: boolean }) {
+  const candidates = proposals.filter(p => p.fundId === fundId && p.status === 'reported' && p.id !== o.proposalId)
     .sort((a, b) => Number(Number(b.amountVnd) === o.amountVnd) - Number(Number(a.amountVnd) === o.amountVnd));
-  const [kind, setKind] = useState(candidates.length ? 'proposal' : 'unexplained');
+  const [kind, setKind] = useState(candidates.length ? 'proposal' : fix && o.kind === 'unexplained' ? 'not-fund' : 'unexplained');
   const [proposalId, setProposalId] = useState(candidates[0]?.id ?? '');
   const [note, setNote] = useState('');
   const chosen = candidates.find(p => p.id === proposalId);
   const warn = kind === 'proposal' && chosen && Number(chosen.amountVnd) !== o.amountVnd;
-  return <Action label="Lưu phân loại" success="Đã lưu phân loại khoản tiền ra." done={done} disabled={note.trim().length < 5 || (kind === 'proposal' && !chosen)}
-      run={() => send('classify-outflow', { fundId, key: o.key, kind, proposalId: kind === 'proposal' ? proposalId : undefined, note })}>
-    <fieldset style={{ border: 0, padding: 0, margin: 0, display: 'grid', gap: 10 }}><legend style={{ fontWeight: 700, marginBottom: 6 }}>Khoản tiền ra này là gì?</legend>
+  const same = fix && kind === o.kind && kind !== 'proposal';
+  return <Action label={fix ? 'Lưu đính chính' : 'Lưu phân loại'} success={fix ? 'Đã đính chính. Phân loại cũ vẫn được giữ trong lịch sử.' : 'Đã lưu phân loại khoản tiền ra.'} done={done}
+      disabled={note.trim().length < (fix ? 10 : 5) || (kind === 'proposal' && !chosen) || same}
+      run={() => fix ? send('correct-outflow', { fundId, key: o.key, kind, proposalId: kind === 'proposal' ? proposalId : undefined, reason: note })
+        : send('classify-outflow', { fundId, key: o.key, kind, proposalId: kind === 'proposal' ? proposalId : undefined, note })}>
+    {fix && <p style={{ margin: 0 }}>Hiện tại: <strong>{o.status === 'reconciled' ? 'Đã đối soát' : o.status === 'not-fund' ? 'Không thuộc quỹ' : 'Cần giải trình'}</strong>{o.reason ? ` (${o.reason})` : ''}. Chọn phân loại đúng bên dưới.</p>}
+    <fieldset style={{ border: 0, padding: 0, margin: 0, display: 'grid', gap: 10 }}><legend style={{ fontWeight: 700, marginBottom: 6 }}>{fix ? 'Phân loại đúng là gì?' : 'Khoản tiền ra này là gì?'}</legend>
       {(['proposal', 'unexplained', 'not-fund'] as const).map(k => <label key={k} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontWeight: 400 }}>
         <input type="radio" name={`kind-${o.key}`} checked={kind === k} onChange={() => setKind(k)} disabled={k === 'proposal' && !candidates.length} />
         <span>{KIND_TEXT[k]}{k === 'proposal' && !candidates.length ? ' (chưa có đề nghị nào đã báo chi)' : ''}{k === 'not-fund' ? ': ví dụ chi tiêu cá nhân trên cùng tài khoản. Trang công khai chỉ hiện số khoản, không hiện số tiền; nhóm duyệt vẫn thấy đầy đủ.' : ''}{k === 'unexplained' ? ': trang công khai sẽ ghi “Cần giải trình” và trừ khoản này vào tiền quỹ.' : ''}</span></label>)}
@@ -203,8 +208,11 @@ function Classify({ o, fundId, proposals, done, cancel }: { o: Outflow; fundId: 
     {kind === 'proposal' && <label>Đề nghị chi tương ứng<select value={proposalId} onChange={e => setProposalId(e.target.value)}>
       {candidates.map(p => <option key={p.id} value={p.id}>{money(p.amountVnd)} · {p.recipientName} · báo chi ngày {p.transferDate ? day(p.transferDate) : '—'}</option>)}</select></label>}
     {warn && <p role="alert" style={{ margin: 0, color: '#ffd59a' }}>Số tiền ra khác số được duyệt. Đề nghị sẽ được ghi là “Cần giải trình”, không phải “Đã đối soát”.</p>}
-    <label>Căn cứ phân loại (bắt buộc, chỉ bạn và nhóm duyệt thấy)<textarea value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={300} placeholder="Ví dụ: khớp biên lai FT… trong app ngân hàng" /></label>
-    <p style={{ margin: 0, fontWeight: 700 }}>Phân loại không sửa được sau khi lưu.</p>
+    {same && <p role="alert" style={{ margin: 0, color: '#ffd59a' }}>Đây là phân loại hiện tại. Hãy chọn một phân loại khác.</p>}
+    {fix ? <label>Lý do đính chính (bắt buộc, ít nhất 10 ký tự, <strong>hiện công khai</strong>)<textarea value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={300} placeholder="Ví dụ: bấm nhầm đề nghị; khoản này là tiền mua nước, khớp biên lai FT…" /></label>
+      : <label>Căn cứ phân loại (bắt buộc, chỉ bạn và nhóm duyệt thấy)<textarea value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={300} placeholder="Ví dụ: khớp biên lai FT… trong app ngân hàng" /></label>}
+    <p style={{ margin: 0, fontWeight: 700 }}>{fix ? `Phân loại cũ không bị xóa: trang công khai ghi rõ đã đính chính, từ gì sang gì và lý do. Khoản này còn đính chính được ${o.correctionsLeft} lần.` : 'Lưu xong, nếu sai bạn vẫn đính chính được, nhưng lần đính chính sẽ hiện công khai.'}</p>
+    {fix && <p style={{ margin: 0 }}><small>Không ghi số tài khoản, số điện thoại hay tên người nhận cá nhân vào lý do.</small></p>}
     <button type="button" className={styles.secondary} style={{ marginTop: 0, justifySelf: 'start' }} onClick={cancel}>Quay lại</button>
   </Action>;
 }
@@ -286,7 +294,13 @@ function Outflows({ f, fund, fundId, proposals, reload, canClassify }: { f: Figu
         : <button style={{ marginTop: 8 }} onClick={() => setOpen(o.key)}>Phân loại</button>)}
     </div>)}
     {done.length > 0 && <details><summary style={{ cursor: 'pointer', minHeight: 44 }}>Đã phân loại ({done.length})</summary>
-      {done.map(o => <p key={o.key} style={{ margin: '6px 0' }}>{amount(o)} · {when(o.at, o.dateOnly)}{o.description ? ` · ${o.description}` : ''} · <strong>{o.status === 'reconciled' ? 'Đã đối soát' : o.status === 'not-fund' ? 'Không thuộc quỹ' : 'Cần giải trình'}</strong>{o.reason ? ` (${o.reason})` : ''}<br /><small>Nguồn: {origin(o)} · Căn cứ: {o.note} · {time(o.classifiedAt)}</small></p>)}
+      {done.map(o => <div key={o.key} style={{ margin: '8px 0' }}>
+        <p style={{ margin: 0 }}>{amount(o)} · {when(o.at, o.dateOnly)}{o.description ? ` · ${o.description}` : ''} · <strong>{o.status === 'reconciled' ? 'Đã đối soát' : o.status === 'not-fund' ? 'Không thuộc quỹ' : 'Cần giải trình'}</strong>{o.reason ? ` (${o.reason})` : ''}<br /><small>Nguồn: {origin(o)} · {o.corrections.length ? 'Lý do đính chính' : 'Căn cứ'}: {o.note} · {time(o.classifiedAt)}</small></p>
+        {o.corrections.length > 0 && <ul style={{ margin: '4px 0', paddingLeft: 20 }}>{o.corrections.map((c, i) => <li key={i}><small>Đính chính lúc {time(c.at)}: từ “{c.from}” sang “{c.to}”. Lý do: {c.reason}. Căn cứ cũ: {c.oldNote}</small></li>)}</ul>}
+        {canClassify && (open === 'fix:' + o.key ? <Classify fix o={o} fundId={fundId} proposals={proposals} done={m => { setOpen(''); reload(m); }} cancel={() => setOpen('')} />
+          : o.correctionsLeft > 0 ? <button className={styles.secondary} style={{ marginTop: 6, padding: '6px 12px' }} onClick={() => setOpen('fix:' + o.key)}>Đính chính</button>
+          : <p style={{ margin: 0 }}><small>Đã hết số lần đính chính.</small></p>)}
+      </div>)}
     </details>}
   </div>;
 }
