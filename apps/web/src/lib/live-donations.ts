@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { FiatError } from './fiat-error';
@@ -60,9 +60,56 @@ function database() {
       connection_id TEXT NOT NULL, event_id TEXT NOT NULL, ref_hash TEXT NOT NULL, fingerprint TEXT NOT NULL,
       order_id TEXT, outcome TEXT NOT NULL, created_at INTEGER NOT NULL,
       PRIMARY KEY(connection_id,event_id), UNIQUE(connection_id,ref_hash));`);
+  try { migrate(db, path); } catch (error) { db.close(); throw error; }
   return db;
 }
-type Order = { id: string; connection_id: string; fund_id: string; name: string; bank: string; parent: string; va: string; holder: string; amount: number; code: string; created_at: number; expires: number; confirmed_at: number | null; status: string };
+// Schema v1 only ADDS nullable columns to live_orders and indexes. No new tables and no
+// change to live_events, so an older release (explicit-column INSERT into live_orders,
+// positional INSERT into live_events, table allowlist) keeps working after a rollback.
+export const LIVE_SCHEMA_VERSION = 1;
+const newReceiptId = () => 'PG' + randomBytes(8).toString('hex').toUpperCase();
+function migrate(db: DatabaseSync, path: string) {
+  const version = () => Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version() > LIVE_SCHEMA_VERSION) throw new FiatError(503, 'Sổ nhận tiền thật mới hơn phiên bản này.');
+  if (version() < 1) {
+    const rows = () => Number(db.prepare('SELECT (SELECT COUNT(*) FROM live_orders) + (SELECT COUNT(*) FROM live_events) n').get()?.n);
+    if (rows() > 0) {
+      // Keep a verified copy of the pre-migration ledger next to it before altering anything.
+      const backup = `${path}.pre-v1.bak`;
+      if (!existsSync(backup)) db.exec(`VACUUM INTO '${backup.replace(/'/g, "''")}'`);
+      const copy = new DatabaseSync(backup, { readOnly: true });
+      try {
+        const ok = copy.prepare('PRAGMA integrity_check').get()?.integrity_check === 'ok';
+        const copied = Number(copy.prepare('SELECT (SELECT COUNT(*) FROM live_orders) + (SELECT COUNT(*) FROM live_events) n').get()?.n);
+        if (!ok || copied < 1) throw new FiatError(503, 'Không sao lưu được sổ nhận tiền thật.');
+      } finally { copy.close(); }
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (version() < 1) {
+        const columns = new Set(db.prepare('PRAGMA table_info(live_orders)').all().map(c => String(c.name)));
+        if (!columns.has('receipt_id')) db.exec('ALTER TABLE live_orders ADD COLUMN receipt_id TEXT');
+        if (!columns.has('received_amount')) db.exec('ALTER TABLE live_orders ADD COLUMN received_amount INTEGER');
+        db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS live_order_receipt ON live_orders(receipt_id);
+          CREATE INDEX IF NOT EXISTS live_order_fund_status ON live_orders(fund_id, status);
+          PRAGMA user_version=1;`);
+      }
+      db.exec('COMMIT');
+    } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
+  }
+  // Orders confirmed by this or an older release (which required an exact amount match)
+  // receive a public receipt exactly once.
+  if (db.prepare("SELECT 1 FROM live_orders WHERE status='confirmed' AND receipt_id IS NULL LIMIT 1").get()) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const missing = db.prepare("SELECT id FROM live_orders WHERE status='confirmed' AND receipt_id IS NULL").all();
+      const set = db.prepare("UPDATE live_orders SET receipt_id=?, received_amount=COALESCE(received_amount, amount) WHERE id=? AND receipt_id IS NULL");
+      for (const row of missing) set.run(newReceiptId(), String(row.id));
+      db.exec('COMMIT');
+    } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
+  }
+}
+type Order = { id: string; connection_id: string; fund_id: string; name: string; bank: string; parent: string; va: string; holder: string; amount: number; code: string; created_at: number; expires: number; confirmed_at: number | null; status: string; receipt_id: string | null; received_amount: number | null };
 export function liveCatalog() {
   return { funds: liveConnections().filter(c => c.enabled).map(c => {
     secret(c);
@@ -78,7 +125,8 @@ function view(order: Order, now: number) {
   return { id: order.id, fundId: order.fund_id, fundName: order.name, bank: order.bank, va: order.va, holder: order.holder,
     amountVnd: String(order.amount), transferContent: order.code, status, expiresAt: new Date(order.expires).toISOString(),
     confirmedAt: order.confirmed_at ? new Date(order.confirmed_at).toISOString() : null,
-    qrUrl: active && status === 'pending' ? qr.href : null, mode: 'live', confirmationSource: order.confirmed_at ? 'sepay-live' : null };
+    qrUrl: active && status === 'pending' ? qr.href : null, mode: 'live', confirmationSource: order.confirmed_at ? 'sepay-live' : null,
+    receiptId: order.status === 'confirmed' ? order.receipt_id : null };
 }
 export function createLiveOrder(input: Record<string, unknown>, now = Date.now()) {
   if (input.acceptRealMoney !== true) throw new FiatError(400, 'Vui lòng xác nhận đây là chuyển tiền thật.');
@@ -144,11 +192,53 @@ export function receiveLive(connectionId: string, raw: Buffer, headers: Headers,
     if (order && e.gateway === order.bank && e.accountNumber === order.parent && e.subAccount === order.va && e.transferType === 'in' && e.transferAmount === order.amount) {
       // Late notifications and disabled connections go to review rather than falsely confirming a new donation.
       outcome = order.status !== 'pending' ? 'duplicate_payment' : !connection.enabled || now >= order.expires ? 'review' : 'confirmed';
-      if (outcome === 'confirmed') db.prepare("UPDATE live_orders SET status='confirmed',confirmed_at=? WHERE id=? AND status='pending'").run(now, order.id);
+      if (outcome === 'confirmed') db.prepare("UPDATE live_orders SET status='confirmed',confirmed_at=?,received_amount=?,receipt_id=? WHERE id=? AND status='pending'").run(now, Number(e.transferAmount), newReceiptId(), order.id);
       else if (outcome === 'review') db.prepare("UPDATE live_orders SET status='review' WHERE id=? AND status='pending'").run(order.id);
     }
     db.prepare('INSERT INTO live_events VALUES(?,?,?,?,?,?,?)').run(connection.id, String(e.id), digest(e.referenceCode.trim()), fingerprint, order?.id ?? null, outcome, now);
     db.exec('COMMIT'); return { success: true };
   } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
   finally { db.close(); }
+}
+// ---- Public, unauthenticated read models. Select ONLY public columns: never the lookup
+// token hash, transfer code, parent account, full VA, bank reference or webhook payload.
+const PUBLIC_RECEIPT_LIMIT = 200;
+const receiptPattern = /^PG[0-9A-F]{16}$/;
+const iso = (ms: number | null) => (ms ? new Date(ms).toISOString() : null);
+export function publicFundHistory(fundId: unknown, now = Date.now()) {
+  if (typeof fundId !== 'string' || !uuid.test(fundId)) throw new FiatError(404, 'Không tìm thấy quỹ.');
+  const connection = liveConnections().find(c => c.fundId === fundId);
+  if (!connection) throw new FiatError(404, 'Không tìm thấy quỹ.');
+  const db = database();
+  try {
+    const totals = db.prepare("SELECT COUNT(*) n, COALESCE(SUM(received_amount),0) total, MAX(confirmed_at) last FROM live_orders WHERE fund_id=? AND status='confirmed'").get(fundId);
+    const receipts = db.prepare(`SELECT receipt_id, received_amount, confirmed_at FROM live_orders
+      WHERE fund_id=? AND status='confirmed' ORDER BY confirmed_at DESC, receipt_id LIMIT ${PUBLIC_RECEIPT_LIMIT}`).all(fundId);
+    // Bank notifications on this fund's connections that did not confirm a request. Their amount
+    // is not in this ledger version, so they are counted but never added to the total.
+    const connectionIds = new Set([connection.id, ...db.prepare('SELECT DISTINCT connection_id FROM live_orders WHERE fund_id=?').all(fundId).map(r => String(r.connection_id))]);
+    const marks = [...connectionIds].map(() => '?').join(',');
+    const unresolved = Number(db.prepare(`SELECT COUNT(*) n FROM live_events WHERE outcome<>'confirmed' AND connection_id IN (${marks})`).get(...connectionIds)?.n ?? 0);
+    return {
+      fund: { id: connection.fundId, name: connection.name, bank: connection.bank, holder: connection.holder, lastFour: connection.va.slice(-4), acceptingDonations: connection.enabled },
+      income: {
+        confirmedAmountVnd: String(totals?.total ?? 0), confirmedCount: Number(totals?.n ?? 0), lastConfirmedAt: iso(Number(totals?.last) || null),
+        receipts: receipts.map(r => ({ receiptId: String(r.receipt_id), amountVnd: String(r.received_amount), confirmedAt: iso(Number(r.confirmed_at)), status: 'confirmed' as const })),
+        shownCount: receipts.length, limit: PUBLIC_RECEIPT_LIMIT, unresolvedNotificationCount: unresolved,
+        source: 'sepay-live' as const,
+      },
+      spending: { status: 'insufficient-data' as const, message: 'Chưa đủ dữ liệu đối soát chi' },
+      generatedAt: new Date(now).toISOString(),
+    };
+  } finally { db.close(); }
+}
+export function publicReceipt(receiptId: unknown) {
+  if (typeof receiptId !== 'string' || !receiptPattern.test(receiptId)) throw new FiatError(404, 'Không tìm thấy phiếu.');
+  const db = database();
+  try {
+    const r = db.prepare("SELECT receipt_id, fund_id, name, bank, holder, va, received_amount, confirmed_at FROM live_orders WHERE receipt_id=? AND status='confirmed'").get(receiptId);
+    if (!r) throw new FiatError(404, 'Không tìm thấy phiếu.');
+    return { receiptId: String(r.receipt_id), kind: 'website-receipt' as const, fundId: String(r.fund_id), fundName: String(r.name), bank: String(r.bank),
+      holder: String(r.holder), lastFour: String(r.va).slice(-4), amountVnd: String(r.received_amount), confirmedAt: iso(Number(r.confirmed_at)), source: 'sepay-live' as const };
+  } finally { db.close(); }
 }

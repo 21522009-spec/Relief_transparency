@@ -3,7 +3,7 @@ import Image from 'next/image';
 import { useEffect, useState, type FormEvent } from 'react';
 import styles from '../owners/portal.module.css';
 type Fund = { id: string; name: string; bank: string; holder: string; lastFour: string };
-type Order = { id: string; fundName: string; bank: string; va: string; holder: string; amountVnd: string; transferContent: string; status: string; expiresAt: string; qrUrl: string | null };
+type Order = { id: string; fundId: string; receiptId: string | null; fundName: string; bank: string; va: string; holder: string; amountVnd: string; transferContent: string; status: string; expiresAt: string; qrUrl: string | null };
 const money = (amount: string) => new Intl.NumberFormat('vi-VN').format(Number(amount)) + ' ₫';
 export default function LiveFunds() {
   const [funds, setFunds] = useState<Fund[]>([]);
@@ -73,7 +73,7 @@ export default function LiveFunds() {
         <label>Chọn quỹ<select value={fundId} onChange={e => setFundId(e.target.value)} required disabled={busy || !!token}>
           <option value="">Chọn quỹ và người nhận</option>{funds.map(f => <option value={f.id} key={f.id}>{f.name} · {f.holder} · {f.bank} ••••{f.lastFour} · {f.id.slice(0, 8)}</option>)}
         </select></label>
-        {selected && <p>Mã quỹ: {selected.id}<br />Người nhận: {selected.holder}</p>}
+        {selected && <p>Mã quỹ: {selected.id}<br />Người nhận: {selected.holder}<br /><a href={`/funds/${selected.id}`} target="_blank" rel="noopener" style={{ color: '#c7b8ff' }}>Xem lịch sử thu công khai của quỹ</a></p>}
         <label>Số tiền (₫)<input type="number" min="1000" max="10000000" step="1" required value={amount} disabled={busy || !!token} onChange={e => setAmount(e.target.value)} /></label>
         <label><span><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)} required /> Tôi hiểu đây là chuyển tiền thật, không phải mô phỏng.</span></label>
         <small>QR sẽ được hiển thị từ dịch vụ SePay; số tài khoản nhận, số tiền và nội dung được gửi đến dịch vụ tạo QR.</small>
@@ -89,6 +89,7 @@ export default function LiveFunds() {
       <p>Kiểm tra người nhận, số tiền và nội dung trong ứng dụng ngân hàng trước khi xác nhận. Nếu ứng dụng đã báo thành công mà website còn chờ, <strong>không chuyển lại</strong>.</p>
       <p>Hạn QR: {new Date(order.expiresAt).toLocaleString('vi-VN')}. Giữ liên kết trang này để tra cứu; không chia sẻ mã tra cứu riêng tư.</p>
       {!order.qrUrl && order.status === 'pending' && <p>Quỹ tạm ngưng nhận tiền. Không chuyển vào QR đã lưu.</p>}
+      {order.receiptId && <p><a href={`/receipts/${order.receiptId}`} style={{ color: '#c7b8ff' }}>Xem phiếu ghi nhận {order.receiptId}</a> · <a href={`/funds/${order.fundId}`} style={{ color: '#c7b8ff' }}>Lịch sử thu của quỹ</a><br /><small>Mã phiếu có thể chia sẻ công khai. Mã tra cứu trên địa chỉ trang này thì không.</small></p>}
     </section>}
   </main>;
 }

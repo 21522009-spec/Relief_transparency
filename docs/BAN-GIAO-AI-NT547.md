@@ -50,6 +50,8 @@ Các ô dưới đây là **việc cần triển khai**, chưa phải kết qu�
 
 **Kiểm thử đạt** khi người ẩn danh tra được phiếu đúng quỹ, tổng khớp sổ confirmed, yêu cầu đang chờ không được cộng và webhook gửi lại không tạo phiếu thứ hai.
 
+> **Tiến độ 30/12/2026, nhánh `feat/public-fund-history`, mới kiểm tra cục bộ, chưa lên Azure.** Đã có `/funds/<mã quỹ>`, `/receipts/PG…`, API `/api/live/public/...`, cột `receipt_id` và `received_amount` (schema v1, bản cũ vẫn chạy được trên sổ đã cập nhật), liên kết từ màn hình QR. Test `live-public.test.ts` phủ bốn điều kiện trên, trường công khai và cập nhật sổ cũ. Chưa làm: đăng chứng từ đã che kèm SHA-256. Báo có chưa khớp chỉ được đếm vì sổ chưa lưu số tiền của chúng (thuộc Ưu tiên 2). Triển khai bằng `deploy/install-public-history.py`.
+
 ### Ưu tiên 2 — Người ủng hộ nhập số tiền trong app ngân hàng
 
 Luồng mong muốn là chọn quỹ → bấm Ủng hộ → thấy QR → nhập tiền trong app → chuyển → xem số tiền thực nhận.

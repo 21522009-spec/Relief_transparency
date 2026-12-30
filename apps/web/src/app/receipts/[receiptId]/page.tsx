@@ -1,0 +1,37 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { FiatError } from '@/lib/fiat-error';
+import { publicReceipt } from '@/lib/live-donations';
+import styles from '../../owners/portal.module.css';
+import h from '../../funds/history.module.css';
+import { vnd, vnTime } from '../../funds/format';
+import { PrintButton } from '../../funds/print-button';
+
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+export const metadata: Metadata = { title: 'Phiếu ghi nhận ủng hộ · Relief Transparency' };
+
+export default async function ReceiptPage({ params }: { params: Promise<{ receiptId: string }> }) {
+  const { receiptId } = await params;
+  let r: ReturnType<typeof publicReceipt>;
+  try { r = publicReceipt(receiptId); }
+  catch (error) {
+    if (error instanceof FiatError && error.status === 404) notFound();
+    return <main className={styles.page}><h1>Chưa tải được phiếu</h1><p>Vui lòng thử lại sau.</p></main>;
+  }
+  return <main className={styles.page}><div className={h.receipt}>
+    <p className={styles.eyebrow}>PHIẾU GHI NHẬN ỦNG HỘ · DO WEBSITE TẠO</p>
+    <h1>Đã nhận ủng hộ</h1>
+    <p className={h.big}>{vnd(r.amountVnd)}</p>
+    <section className={styles.card}><dl>
+      <dt>Mã phiếu</dt><dd><strong>{r.receiptId}</strong></dd>
+      <dt>Quỹ</dt><dd>{r.fundName}<br /><small>Mã quỹ: {r.fundId}</small></dd>
+      <dt>Tài khoản nhận</dt><dd>{r.holder} · {r.bank} ••••{r.lastFour}</dd>
+      <dt>Thời điểm xác nhận</dt><dd>{vnTime(r.confirmedAt)}</dd>
+      <dt>Căn cứ</dt><dd>Ngân hàng báo có qua SePay, khớp yêu cầu ủng hộ của quỹ</dd>
+    </dl></section>
+    <aside className={styles.notice}>Đây là phiếu website tạo khi đối soát báo có, <strong>không phải chứng từ hay biên lai của ngân hàng</strong>. Phiếu không chứa tên, số tài khoản hay nội dung chuyển khoản của người gửi.</aside>
+    <div className={h.actions}><PrintButton /><Link className={`${h.action} ${h.ghost}`} href={`/funds/${r.fundId}`}>Xem lịch sử thu của quỹ</Link></div>
+  </div></main>;
+}

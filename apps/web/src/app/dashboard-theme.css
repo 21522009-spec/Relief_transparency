@@ -49,3 +49,5 @@ body{background:#0c1120}
 @media(max-width:1100px){.app-sidebar{width:200px;padding:30px 14px}.app-content{margin-left:200px}.dashboard{padding:24px}.dashboard .hero{display:block}.dashboard .wallet-box{text-align:left;margin-top:20px}}
 @media(max-width:760px){.app-sidebar{position:relative;width:100%;padding:18px;border-right:0;border-bottom:1px solid #252e44;gap:18px}.app-sidebar nav{display:flex;overflow-x:auto}.app-sidebar nav a{white-space:nowrap}.nav-caption,.sidebar-note{display:none}.app-content{margin-left:0}.dashboard{padding:20px 14px}.dashboard section{padding:18px}.dashboard .metrics,.dashboard .two-column{grid-template-columns:1fr}.dashboard .actions{flex-wrap:wrap}.dashboard .forms{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){.dashboard button{transition:none}}
+/* Printable public receipts: drop the app chrome. */
+@media print{.app-sidebar{display:none}.app-content{margin-left:0}body,.app-content main.page{background:#fff!important;color:#000!important}}
