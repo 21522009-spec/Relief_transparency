@@ -427,3 +427,17 @@ export function fundIncomeVnd(fundId: string): number | null {
   const db = database();
   try { return Number(incomeOf(db, connection, 0).confirmedAmountVnd); } finally { db.close(); }
 }
+
+// Money that left the fund's account according to the bank notification (SePay "out"), for the
+// disbursement ledger to classify. Read-only. Coverage depends on the bank connection: a
+// notification that never arrived is not here, so absence of an outflow proves nothing.
+export function fundOutflows(fundId: string): { key: string; eventId: string; amountVnd: number | null; at: number }[] {
+  const connection = liveConnections().find(c => c.fundId === fundId);
+  if (!connection) return [];
+  const db = database();
+  try {
+    const ids = fundConnectionIds(db, connection);
+    return db.prepare(`SELECT connection_id, event_id, amount, created_at FROM live_events WHERE outcome='outgoing' AND connection_id IN (${ids.map(() => '?').join(',')}) ORDER BY created_at DESC LIMIT 500`)
+      .all(...ids).map(r => ({ key: `${r.connection_id}:${r.event_id}`, eventId: String(r.event_id), amountVnd: r.amount == null ? null : Number(r.amount), at: Number(r.created_at) }));
+  } finally { db.close(); }
+}

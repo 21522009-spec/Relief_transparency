@@ -3,15 +3,17 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import styles from './portal.module.css';
 
 type Member = { userId: string; username: string; name: string; status: string };
-type MyFund = { fundId: string; name: string; incomeVnd: number; committedVnd: number; reportedVnd: number; availableVnd: number; incomeKnown: boolean; ready: boolean; members: Member[] };
+type Outflow = { key: string; eventId: string; amountVnd: number | null; at: string | null; kind: string | null; status: string | null; reason: string | null; proposalId: string | null; note: string | null; classifiedAt: string | null };
+type Figures = { incomeVnd: number; committedVnd: number; reportedVnd: number; spentVnd: number; unexplainedVnd: number; availableVnd: number; outflows: Outflow[] };
+type MyFund = Figures & { fundId: string; name: string; incomeKnown: boolean; ready: boolean; members: Member[] };
 type Voucher = { id: string; label: string; type: string; size: number; sha256: string; uploadedAt: string | null; withdrawnAt: string | null };
 type Vote = { name: string; decision: string; note: string | null; at: string | null };
 type Proposal = { id: string; fundId: string; fundName: string; role: string; proposer: string; status: string; statusText: string; version: number; contentHash: string;
   recipientName: string; recipientBank: string; recipientAccount: string; purpose: string; amountVnd: string; deadline: string; approvals: number; rejections: number;
-  votes: Vote[]; myVote: string | null; canVote: boolean; canEdit: boolean; canCancel: boolean; canReport: boolean; canAddVoucher: boolean; vouchers: Voucher[]; createdAt: string | null; approvedAt: string | null;
+  votes: Vote[]; myVote: string | null; canVote: boolean; canEdit: boolean; canCancel: boolean; canReport: boolean; canAddVoucher: boolean; outflow: { amountVnd: string | null; at: string | null; reason: string | null; checkedAt: string | null; status: string } | null; vouchers: Voucher[]; createdAt: string | null; approvedAt: string | null;
   reportedAt: string | null; transferDate: string | null; reportNote: string | null; history: { at: string | null; who: string; what: string; version: number | null }[] };
 type Data = { enabled: false } | { enabled: true; groupSize: number; quorum: number; myFunds: MyFund[]; invitations: { fundId: string; fundName: string; ownerName: string }[];
-  approverOf: { fundId: string; fundName: string; ownerName: string }[]; proposals: Proposal[] };
+  approverOf: (Figures & { fundId: string; fundName: string; ownerName: string })[]; proposals: Proposal[] };
 
 const money = (v: number | string) => new Intl.NumberFormat('vi-VN').format(Number(v)) + ' ₫';
 const time = (v: string | null) => v ? new Date(v).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour12: false }) : '—';
@@ -19,7 +21,7 @@ const day = (v: string) => v.split('-').reverse().join('/');
 const today = () => new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
 const row = { display: 'flex', gap: 10, flexWrap: 'wrap' as const, alignItems: 'center' };
 const ok = { background: '#1d3a30', padding: 12, borderRadius: 10 };
-const STATUS_COLOR: Record<string, string> = { pending: '#33264f', approved: '#1d3a30', reported: '#1d3a30', rejected: '#4a1f2a', cancelled: '#2a3142', expired: '#2a3142' };
+const STATUS_COLOR: Record<string, string> = { pending: '#33264f', approved: '#1d3a30', reported: '#1d3a30', rejected: '#4a1f2a', cancelled: '#2a3142', expired: '#2a3142', reconciled: '#1d3a30', needs_explanation: '#5a3a12' };
 
 async function send(op: string, body: Record<string, unknown>) {
   const response = await fetch('/api/owners/disbursement', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op, ...body }) });
@@ -129,6 +131,10 @@ function ProposalCard({ p, fund, reload }: { p: Proposal; fund?: MyFund; reload:
     <p style={{ margin: 0 }}>Cho <strong>{p.recipientName}</strong> · {p.recipientBank} · số tài khoản <strong>{p.recipientAccount}</strong></p>
     <p style={{ margin: '6px 0' }}>{p.purpose}</p>
     <p style={{ margin: 0 }}><small>Thời hạn {day(p.deadline)} · lập bởi {p.proposer} lúc {time(p.createdAt)}</small></p>
+    {p.outflow && <p style={{ ...ok, background: p.outflow.reason ? '#3d2a10' : '#1d3a30' }}>{p.outflow.reason
+      ? <>Cần giải trình: {p.outflow.reason}. </>
+      : <>Đã đối soát: ngân hàng báo tiền ra {money(p.outflow.amountVnd!)} lúc {time(p.outflow.at)}, khớp số được duyệt. </>}
+      <small>Nguồn: báo nợ ngân hàng qua SePay · phân loại lúc {time(p.outflow.checkedAt)}</small></p>}
     {p.status === 'reported' && <p style={ok}>Chủ tài khoản báo đã chuyển ngày {day(p.transferDate!)}{p.reportNote ? ` · ${p.reportNote}` : ''}. Đây là lời khai của người chuyển, chưa được ngân hàng xác nhận độc lập.</p>}
     {p.votes.length > 0 && <ul style={{ margin: '8px 0', paddingLeft: 20 }}>{p.votes.map((v, i) => <li key={i}>{v.name}: {v.decision === 'approve' ? 'Duyệt' : 'Từ chối'}{v.note ? ` · “${v.note}”` : ''} <small>({time(v.at)})</small></li>)}</ul>}
     <VoucherList p={p} reload={reload} />
@@ -170,6 +176,50 @@ function ProposalCard({ p, fund, reload }: { p: Proposal; fund?: MyFund; reload:
       <ul style={{ paddingLeft: 20 }}>{p.history.map((h, i) => <li key={i}><small>{time(h.at)} · {h.who}: {h.what}{h.version ? ` (phiên bản ${h.version})` : ''}</small></li>)}</ul>
     </details>
   </article>;
+}
+const KIND_TEXT: Record<string, string> = { proposal: 'Khớp với một đề nghị chi', unexplained: 'Tiền của quỹ nhưng chưa có đề nghị chi', 'not-fund': 'Không thuộc quỹ' };
+function Figures({ f }: { f: Figures }) {
+  return <p style={{ margin: 0 }}>Đã nhận {money(f.incomeVnd)} · Đang chờ hoặc đã duyệt {money(f.committedVnd)} · Đã báo chi, chờ đối chiếu ngân hàng {money(f.reportedVnd)} · Đã chi theo báo nợ {money(f.spentVnd)}{f.unexplainedVnd ? <> (trong đó <strong>cần giải trình {money(f.unexplainedVnd)}</strong>)</> : null} · <strong>Còn có thể đề nghị {money(Math.max(0, f.availableVnd))}</strong></p>;
+}
+function Classify({ o, fundId, proposals, done, cancel }: { o: Outflow; fundId: string; proposals: Proposal[]; done: (m: string) => void; cancel: () => void }) {
+  const candidates = proposals.filter(p => p.fundId === fundId && p.status === 'reported')
+    .sort((a, b) => Number(Number(b.amountVnd) === o.amountVnd) - Number(Number(a.amountVnd) === o.amountVnd));
+  const [kind, setKind] = useState(candidates.length ? 'proposal' : 'unexplained');
+  const [proposalId, setProposalId] = useState(candidates[0]?.id ?? '');
+  const [note, setNote] = useState('');
+  const chosen = candidates.find(p => p.id === proposalId);
+  const warn = kind === 'proposal' && chosen && Number(chosen.amountVnd) !== o.amountVnd;
+  return <Action label="Lưu phân loại" success="Đã lưu phân loại khoản tiền ra." done={done} disabled={note.trim().length < 5 || (kind === 'proposal' && !chosen)}
+      run={() => send('classify-outflow', { fundId, key: o.key, kind, proposalId: kind === 'proposal' ? proposalId : undefined, note })}>
+    <fieldset style={{ border: 0, padding: 0, margin: 0, display: 'grid', gap: 10 }}><legend style={{ fontWeight: 700, marginBottom: 6 }}>Khoản tiền ra này là gì?</legend>
+      {(['proposal', 'unexplained', 'not-fund'] as const).map(k => <label key={k} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontWeight: 400 }}>
+        <input type="radio" name={`kind-${o.key}`} checked={kind === k} onChange={() => setKind(k)} disabled={k === 'proposal' && !candidates.length} />
+        <span>{KIND_TEXT[k]}{k === 'proposal' && !candidates.length ? ' (chưa có đề nghị nào đã báo chi)' : ''}{k === 'not-fund' ? ': ví dụ chi tiêu cá nhân trên cùng tài khoản. Trang công khai chỉ hiện số khoản, không hiện số tiền; nhóm duyệt vẫn thấy đầy đủ.' : ''}{k === 'unexplained' ? ': trang công khai sẽ ghi “Cần giải trình” và trừ khoản này vào tiền quỹ.' : ''}</span></label>)}
+    </fieldset>
+    {kind === 'proposal' && <label>Đề nghị chi tương ứng<select value={proposalId} onChange={e => setProposalId(e.target.value)}>
+      {candidates.map(p => <option key={p.id} value={p.id}>{money(p.amountVnd)} · {p.recipientName} · báo chi ngày {p.transferDate ? day(p.transferDate) : '—'}</option>)}</select></label>}
+    {warn && <p role="alert" style={{ margin: 0, color: '#ffd59a' }}>Số tiền ra khác số được duyệt. Đề nghị sẽ được ghi là “Cần giải trình”, không phải “Đã đối soát”.</p>}
+    <label>Căn cứ phân loại (bắt buộc, chỉ bạn và nhóm duyệt thấy)<textarea value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={300} placeholder="Ví dụ: khớp biên lai FT… trong app ngân hàng" /></label>
+    <p style={{ margin: 0, fontWeight: 700 }}>Phân loại không sửa được sau khi lưu.</p>
+    <button type="button" className={styles.secondary} style={{ marginTop: 0, justifySelf: 'start' }} onClick={cancel}>Quay lại</button>
+  </Action>;
+}
+function Outflows({ f, fundId, proposals, reload, canClassify }: { f: Figures; fundId: string; proposals: Proposal[]; reload: (m: string) => void; canClassify: boolean }) {
+  const [open, setOpen] = useState('');
+  const todo = f.outflows.filter(o => !o.status), done = f.outflows.filter(o => o.status);
+  return <div style={{ marginTop: 12 }}>
+    <h3 style={{ margin: '0 0 6px' }}>Tiền ra theo báo nợ ngân hàng{todo.length ? ` · ${todo.length} khoản chưa phân loại` : ''}</h3>
+    <p style={{ margin: 0 }}><small>Chỉ gồm các khoản ngân hàng đã báo qua SePay. Khoản không được báo sẽ không có ở đây, nên danh sách này chưa chắc đầy đủ.</small></p>
+    {f.outflows.length === 0 && <p>Chưa có khoản tiền ra nào được báo.</p>}
+    {todo.map(o => <div key={o.key} style={{ borderLeft: '3px solid #c79a3a', padding: '8px 12px', margin: '8px 0' }}>
+      <p style={{ margin: 0 }}><strong>{o.amountVnd == null ? 'Không rõ số tiền' : money(o.amountVnd)}</strong> · {time(o.at)} · <small>mã SePay {o.eventId}</small></p>
+      {canClassify && (open === o.key ? <Classify o={o} fundId={fundId} proposals={proposals} done={m => { setOpen(''); reload(m); }} cancel={() => setOpen('')} />
+        : <button style={{ marginTop: 8 }} onClick={() => setOpen(o.key)}>Phân loại</button>)}
+    </div>)}
+    {done.length > 0 && <details><summary style={{ cursor: 'pointer', minHeight: 44 }}>Đã phân loại ({done.length})</summary>
+      {done.map(o => <p key={o.key} style={{ margin: '6px 0' }}>{o.amountVnd == null ? 'Không rõ số tiền' : money(o.amountVnd)} · {time(o.at)} · <strong>{o.status === 'reconciled' ? 'Đã đối soát' : o.status === 'not-fund' ? 'Không thuộc quỹ' : 'Cần giải trình'}</strong>{o.reason ? ` (${o.reason})` : ''}<br /><small>Căn cứ: {o.note} · {time(o.classifiedAt)}</small></p>)}
+    </details>}
+  </div>;
 }
 function Group({ fund, size, reload }: { fund: MyFund; size: number; reload: (m: string) => void }) {
   const active = fund.members.filter(m => m.status === 'active').length;
@@ -217,11 +267,18 @@ export function Disbursements() {
 
     {data.myFunds.map(f => <article className={styles.fund} key={f.fundId}>
       <h3 style={{ margin: '0 0 10px' }}>{f.name}</h3>
-      <p style={{ margin: 0 }}>Đã nhận {money(f.incomeVnd)} · Đang chờ hoặc đã duyệt {money(f.committedVnd)} · Đã báo chi {money(f.reportedVnd)} · <strong>Còn có thể đề nghị {money(Math.max(0, f.availableVnd))}</strong></p>
+      <Figures f={f} />
       {!f.incomeKnown && <p><small>Quỹ này chưa kết nối nhận tiền nên chưa có tiền để đề nghị chi.</small></p>}
       <Group fund={f} size={data.groupSize} reload={load} />
       {f.ready && <details style={{ marginTop: 12 }}><summary style={{ cursor: 'pointer', minHeight: 44, fontWeight: 700 }}>Lập đề nghị chi mới</summary>
         <ProposalForm fund={f} onDone={load} /></details>}
+      <Outflows f={f} fundId={f.fundId} proposals={data.proposals} reload={load} canClassify />
+    </article>)}
+
+    {data.approverOf.map(f => <article className={styles.fund} key={'a' + f.fundId}>
+      <h3 style={{ margin: '0 0 10px' }}>{f.fundName} <small>(bạn trong nhóm duyệt của {f.ownerName})</small></h3>
+      <Figures f={f} />
+      <Outflows f={f} fundId={f.fundId} proposals={data.proposals} reload={load} canClassify={false} />
     </article>)}
 
     <h3 style={{ marginTop: 24 }}>Các đề nghị ({data.proposals.length})</h3>

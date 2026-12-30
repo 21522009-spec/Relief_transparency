@@ -32,6 +32,11 @@ export default function DisbursementsPage() {
     {!data.enabled ? <aside className={styles.notice}><strong>Chờ cấu hình người phê duyệt.</strong><br />Chưa có danh sách 5 người phê duyệt. Chức năng tạo đề nghị chi, phê duyệt và ghi nhận chứng từ chưa được mở. Chưa có khoản chi VND nào được xác nhận trên trang này.</aside>
     : <>
       <aside className={styles.notice}><strong>Mô phỏng bằng dữ liệu giả.</strong> Các đề nghị dưới đây không phải khoản chi thật và không được trừ vào quỹ thật. Chưa có khoản chi VND nào được xác nhận.</aside>
+      {data.funds.map(f => <section className={styles.card} key={f.fundName}><h2>Tiền chi của {f.fundName}</h2>
+        <p style={{ margin: 0 }}>Đã chi theo báo nợ ngân hàng: <strong>{money(f.spentVnd)}</strong>{f.unexplainedVnd !== '0' ? <> · trong đó <strong>cần giải trình {money(f.unexplainedVnd)}</strong></> : null} · đang chờ hoặc đã duyệt nhưng chưa đối chiếu: {money(f.committedVnd)}</p>
+        {f.unexplained.length > 0 && <ul>{f.unexplained.map((x, i) => <li key={i}>Cần giải trình: {money(x.amountVnd)} lúc {time(x.at)} · {x.reason}</li>)}</ul>}
+        <p><small>{f.notFundCount ? `${f.notFundCount} khoản tiền ra được chủ quỹ đánh dấu không thuộc quỹ (nhóm duyệt xem được chi tiết). ` : ''}{f.unclassifiedCount ? `${f.unclassifiedCount} khoản tiền ra chưa được phân loại. ` : ''}Chỉ gồm các khoản ngân hàng đã báo, nên không công bố số dư.</small></p>
+      </section>)}
       <section className={styles.card}><h2>Các đề nghị chi ({data.proposals.length})</h2>
         {data.proposals.length === 0 && <p>Chưa có đề nghị chi nào.</p>}
         {data.proposals.map(p => <article className={styles.fund} key={p.id}>
@@ -40,6 +45,7 @@ export default function DisbursementsPage() {
           <p style={{ margin: 0 }}><strong>{p.fundName}</strong> chi cho <strong>{p.recipientName}</strong> · tài khoản đuôi {p.accountLastFour}</p>
           <p style={{ margin: '6px 0' }}>{p.purpose}</p>
           <small>Mã đề nghị {p.id} · phiên bản {p.version} · thời hạn {day(p.deadline)}{p.transferDate ? ` · người chuyển báo đã chi ngày ${day(p.transferDate)}, chưa có xác nhận độc lập của ngân hàng` : ''}</small>
+          {p.outflow.amountVnd && <p style={{ margin: '8px 0 0' }}>{p.outflow.reason ? <><strong>Cần giải trình:</strong> {p.outflow.reason}.</> : <><strong>Đã đối soát:</strong> ngân hàng báo tiền ra {money(p.outflow.amountVnd)} lúc {time(p.outflow.at)}.</>} <small>Nguồn: báo nợ ngân hàng qua SePay, kiểm tra lúc {time(p.outflow.checkedAt)}.</small></p>}
           {p.vouchers.length > 0 && <div style={{ marginTop: 12 }}><strong>Chứng từ chi ({p.vouchers.filter(v => !v.withdrawnAt).length})</strong>
             {p.vouchers.map(v => <div key={v.id} style={{ borderLeft: '3px solid #70608f', padding: '8px 12px', margin: '8px 0' }}>
               {v.withdrawnAt ? <p style={{ margin: 0 }}>{v.label} · <em>đã được chủ quỹ gỡ khỏi trang công khai lúc {time(v.withdrawnAt)}</em></p> : <>

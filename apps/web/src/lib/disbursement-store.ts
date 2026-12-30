@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { FiatError } from './fiat-error';
-import { fundIncomeVnd } from './live-donations';
+import { fundIncomeVnd, fundOutflows } from './live-donations';
 import { cleanVoucher, VOUCHER_EXT, type VoucherType } from './voucher-file';
 
 // Disbursement proposals with a 3-of-5 approval rule. SIMULATION ONLY for now (Duy's decision,
@@ -25,8 +25,9 @@ export const QUORUM = 3;
 const DAY = 86_400_000;
 const STATUS_TEXT: Record<string, string> = {
   pending: 'Chờ duyệt', approved: 'Đã duyệt, chờ chuyển', reported: 'Người chuyển đã báo chi',
-  rejected: 'Bị từ chối', cancelled: 'Đã hủy', expired: 'Hết hạn',
+  rejected: 'Bị từ chối', cancelled: 'Đã hủy', expired: 'Hết hạn', reconciled: 'Đã đối soát', needs_explanation: 'Cần giải trình',
 };
+const SPENT = ['reported', 'reconciled', 'needs_explanation'];
 const RESERVING = ['pending', 'approved'];
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const hash256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
@@ -38,7 +39,7 @@ function database() {
     if (other && resolve(other) === path) throw new FiatError(503, 'Sổ đề nghị chi phải là file riêng.');
   mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
-  const allowed = new Set(['disb_members', 'disb_proposals', 'disb_versions', 'disb_votes', 'disb_log', 'disb_vouchers']);
+  const allowed = new Set(['disb_members', 'disb_proposals', 'disb_versions', 'disb_votes', 'disb_log', 'disb_vouchers', 'disb_outflows']);
   if (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().some(r => !allowed.has(String(r.name)))) {
     db.close(); throw new FiatError(503, 'Sổ đề nghị chi phải là file riêng.');
   }
@@ -72,6 +73,13 @@ function database() {
       WHEN NEW.id<>OLD.id OR NEW.proposal_id<>OLD.proposal_id OR NEW.sha256<>OLD.sha256 OR NEW.size<>OLD.size OR NEW.type<>OLD.type OR OLD.withdrawn_at IS NOT NULL
       BEGIN SELECT RAISE(ABORT,'vouchers are fixed; only one withdrawal is recorded'); END;
     CREATE TRIGGER IF NOT EXISTS disb_vouchers_kept BEFORE DELETE ON disb_vouchers BEGIN SELECT RAISE(ABORT,'vouchers are kept'); END;
+    CREATE TABLE IF NOT EXISTS disb_outflows (
+      event_key TEXT PRIMARY KEY, fund_id TEXT NOT NULL, amount INTEGER, event_at INTEGER NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('proposal','unexplained','not-fund')), proposal_id TEXT UNIQUE REFERENCES disb_proposals(id),
+      status TEXT NOT NULL CHECK(status IN ('reconciled','needs_explanation','not-fund')), reason TEXT,
+      note TEXT NOT NULL, classified_by TEXT NOT NULL, classified_at INTEGER NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS disb_outflows_final_u BEFORE UPDATE ON disb_outflows BEGIN SELECT RAISE(ABORT,'outflow classification is final'); END;
+    CREATE TRIGGER IF NOT EXISTS disb_outflows_final_d BEFORE DELETE ON disb_outflows BEGIN SELECT RAISE(ABORT,'outflow classification is final'); END;
     CREATE TRIGGER IF NOT EXISTS disb_log_append_only_u BEFORE UPDATE ON disb_log BEGIN SELECT RAISE(ABORT,'append-only'); END;
     CREATE TRIGGER IF NOT EXISTS disb_log_append_only_d BEFORE DELETE ON disb_log BEGIN SELECT RAISE(ABORT,'append-only'); END;
     CREATE TRIGGER IF NOT EXISTS disb_versions_frozen BEFORE UPDATE ON disb_versions BEGIN SELECT RAISE(ABORT,'versions are immutable'); END;
@@ -155,8 +163,13 @@ function money(db: DatabaseSync, fundId: string, excludeProposal?: string) {
   const income = fundIncomeVnd(fundId) ?? 0;
   const sum = (statuses: string[]) => Number(db.prepare(`SELECT COALESCE(SUM(v.amount),0) n FROM disb_proposals p JOIN disb_versions v ON v.proposal_id=p.id AND v.version=p.version
       WHERE p.fund_id=? AND p.id<>? AND p.status IN (${statuses.map(() => '?').join(',')})`).get(fundId, excludeProposal ?? '', ...statuses)?.n ?? 0);
+  // A reported proposal reserves its amount until a bank outflow is matched to it; from then on the
+  // outflow's own amount counts instead, so nothing is subtracted twice. Fund outflows without a
+  // proposal ("cần giải trình") are subtracted once as well. "Không thuộc quỹ" is never counted.
   const committed = sum(RESERVING), reported = sum(['reported']);
-  return { incomeVnd: income, committedVnd: committed, reportedVnd: reported, availableVnd: income - committed - reported };
+  const out = (where: string) => Number(db.prepare(`SELECT COALESCE(SUM(amount),0) n FROM disb_outflows WHERE fund_id=? AND (proposal_id IS NULL OR proposal_id<>?) AND ${where}`).get(fundId, excludeProposal ?? '')?.n ?? 0);
+  const spent = out("kind IN ('proposal','unexplained')"), unexplained = out("status='needs_explanation'");
+  return { incomeVnd: income, committedVnd: committed, reportedVnd: reported, spentVnd: spent, unexplainedVnd: unexplained, availableVnd: income - committed - reported - spent };
 }
 function proposal(db: DatabaseSync, id: unknown) {
   const p = typeof id === 'string' ? db.prepare('SELECT * FROM disb_proposals WHERE id=?').get(id) : undefined;
@@ -337,6 +350,57 @@ export function reportTransfer(userId: string, input: Record<string, unknown>, n
   } finally { db.close(); }
 }
 
+// ---- Outflows: the fund owner classifies each bank "out" notification once. Nothing is matched
+// automatically and nothing is made to look regular: a different amount or a transfer before the
+// approval is recorded as "Cần giải trình" with the reason, never as reconciled.
+const OUTFLOW_KINDS = ['proposal', 'unexplained', 'not-fund'];
+export function classifyOutflow(userId: string, input: Record<string, unknown>, now = Date.now()) {
+  const fund = ownFund(userId, input.fundId);
+  if (!OUTFLOW_KINDS.includes(String(input.kind))) throw new FiatError(400, 'Hãy chọn cách phân loại khoản tiền ra.');
+  const note = text(input.note, 5, 300, 'Hãy ghi căn cứ phân loại, từ 5 đến 300 ký tự, ví dụ: khớp biên lai chuyển khoản lúc 9:05.');
+  const event = fundOutflows(fund.id).find(e => e.key === input.key);
+  if (!event) throw new FiatError(404, 'Không tìm thấy khoản tiền ra của quỹ này.');
+  if (input.kind !== 'not-fund' && (event.amountVnd == null || event.amountVnd <= 0)) throw new FiatError(409, 'Khoản này thiếu số tiền nên chưa thể tính vào chi của quỹ.');
+  const db = database();
+  try {
+    return tx(db, () => {
+      if (db.prepare('SELECT 1 FROM disb_outflows WHERE event_key=?').get(event.key)) throw new FiatError(409, 'Khoản tiền ra này đã được phân loại.');
+      let proposalId: string | null = null, status = input.kind === 'not-fund' ? 'not-fund' : 'needs_explanation';
+      let reason: string | null = input.kind === 'unexplained' ? 'Tiền ra của quỹ chưa gắn với đề nghị chi nào' : null;
+      if (input.kind === 'proposal') {
+        const p = proposal(db, input.proposalId);
+        if (p.fund_id !== fund.id) throw new FiatError(404, 'Không tìm thấy đề nghị chi.');
+        if (p.status !== 'reported') throw new FiatError(409, 'Chỉ khớp được với đề nghị đã đủ duyệt, đã báo chi và chưa gắn khoản tiền ra nào.');
+        const approved = Number(db.prepare('SELECT amount FROM disb_versions WHERE proposal_id=? AND version=?').get(p.id, p.version)?.amount);
+        proposalId = String(p.id);
+        if (event.at < Number(p.approved_at)) reason = 'Tiền ra trước khi đề nghị đủ 3 người duyệt';
+        else if (event.amountVnd !== approved) reason = `Số tiền ra (${new Intl.NumberFormat('vi-VN').format(event.amountVnd!)} ₫) khác số được duyệt (${new Intl.NumberFormat('vi-VN').format(approved)} ₫)`;
+        status = reason ? 'needs_explanation' : 'reconciled';
+        db.prepare("UPDATE disb_proposals SET status=?, updated_at=? WHERE id=? AND status='reported'").run(status, now, p.id);
+        log(db, fund.id, proposalId, userId, reason ? 'outflow_mismatch' : 'outflow_matched', Number(p.version), now);
+      } else log(db, fund.id, null, userId, input.kind === 'unexplained' ? 'outflow_unexplained' : 'outflow_not_fund', null, now);
+      db.prepare('INSERT INTO disb_outflows VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+        .run(event.key, fund.id, event.amountVnd, event.at, String(input.kind), proposalId, status, reason, note, userId, now);
+      return { ok: true, status, statusText: STATUS_TEXT[status] ?? 'Không thuộc quỹ', reason };
+    });
+  } finally { db.close(); }
+}
+function matchesOf(db: DatabaseSync, proposalIds: string[]) {
+  if (!proposalIds.length) return new Map<string, { amountVnd: string | null; at: string | null; reason: string | null; checkedAt: string | null; status: string }>();
+  return new Map(db.prepare(`SELECT * FROM disb_outflows WHERE proposal_id IN (${proposalIds.map(() => '?').join(',')})`).all(...proposalIds)
+    .map(r => [String(r.proposal_id), { amountVnd: r.amount == null ? null : String(r.amount), at: iso(r.event_at), reason: r.reason == null ? null : String(r.reason),
+      checkedAt: iso(r.classified_at), status: String(r.status) }]));
+}
+function outflowsOf(db: DatabaseSync, fundId: string) {
+  const classified = new Map(db.prepare('SELECT * FROM disb_outflows WHERE fund_id=?').all(fundId).map(r => [String(r.event_key), r]));
+  return fundOutflows(fundId).map(e => {
+    const c = classified.get(e.key);
+    return { key: e.key, eventId: e.eventId, amountVnd: e.amountVnd, at: iso(e.at), kind: c ? String(c.kind) : null, status: c ? String(c.status) : null,
+      reason: c?.reason == null ? null : String(c.reason), proposalId: c?.proposal_id == null ? null : String(c.proposal_id),
+      note: c ? String(c.note) : null, classifiedAt: c ? iso(c.classified_at) : null };
+  });
+}
+
 // ---- Vouchers: redacted evidence of a reported transfer. Stored outside the database and the
 // source tree; the SHA-256 is of the exact bytes served. A hash proves the file was not changed
 // after publication, never that the document itself is genuine.
@@ -352,7 +416,7 @@ export function addVoucher(userId: string, input: { proposalId: unknown; label: 
     const p = proposal(db, input.proposalId);
     const fund = fundsById([String(p.fund_id)]).get(String(p.fund_id));
     if (!fund || fund.ownerId !== userId) throw new FiatError(404, 'Không tìm thấy đề nghị chi.');
-    if (p.status !== 'reported') throw new FiatError(409, 'Chỉ đăng chứng từ sau khi đề nghị đủ 3 người duyệt và bạn đã báo đã chuyển.');
+    if (!SPENT.includes(String(p.status))) throw new FiatError(409, 'Chỉ đăng chứng từ sau khi đề nghị đủ 3 người duyệt và bạn đã báo đã chuyển.');
     const clean = cleanVoucher(input.bytes, input.type);
     const sha256 = hash256(clean.bytes);
     const id = 'CT' + randomBytes(8).toString('hex').toUpperCase();
@@ -418,7 +482,7 @@ const iso = (ms: unknown) => (ms == null ? null : new Date(Number(ms)).toISOStri
 const LOG_TEXT: Record<string, string> = {
   created: 'Lập đề nghị', edited: 'Sửa nội dung (các lượt duyệt cũ không còn hiệu lực)', approved_vote: 'Duyệt', rejected_vote: 'Từ chối',
   quorum_reached: 'Đủ 3 người duyệt', rejected: 'Bị từ chối (không còn đủ người để duyệt)', cancelled: 'Hủy đề nghị', expired: 'Quá thời hạn',
-  reported: 'Chủ tài khoản báo đã chuyển', voucher_added: 'Đăng chứng từ', voucher_withdrawn: 'Gỡ chứng từ khỏi trang công khai',
+  reported: 'Chủ tài khoản báo đã chuyển', outflow_matched: 'Khớp với báo nợ ngân hàng', outflow_unexplained: 'Tiền ra chưa có đề nghị chi', outflow_not_fund: 'Tiền ra không thuộc quỹ', outflow_mismatch: 'Gắn với báo nợ ngân hàng nhưng cần giải trình', voucher_added: 'Đăng chứng từ', voucher_withdrawn: 'Gỡ chứng từ khỏi trang công khai',
 };
 export function disbursementOverview(userId: string, now = Date.now()) {
   if (!disbursementEnabled()) return { enabled: false as const };
@@ -438,6 +502,7 @@ export function disbursementOverview(userId: string, now = Date.now()) {
     const votes = rows.length ? db.prepare(`SELECT * FROM disb_votes WHERE proposal_id IN (${rows.map(() => '?').join(',')}) ORDER BY created_at`).all(...rows.map(r => r.id)) : [];
     const history = rows.length ? db.prepare(`SELECT * FROM disb_log WHERE proposal_id IN (${rows.map(() => '?').join(',')}) ORDER BY id`).all(...rows.map(r => r.id)) : [];
     const vouchers = vouchersOf(db, rows.map(r => String(r.id)));
+    const matched = matchesOf(db, rows.map(r => String(r.id)));
     const people = users([...new Set([...members.map(m => String(m.user_id)), ...votes.map(v => String(v.voter_id)), ...history.map(h => String(h.actor_id)),
       ...[...funds.values()].map(f => f.ownerId)])]);
     const person = (id: string) => id === 'system' ? 'Hệ thống' : people.get(id)?.name ?? 'Tài khoản không còn';
@@ -445,7 +510,7 @@ export function disbursementOverview(userId: string, now = Date.now()) {
       enabled: true as const, simulation: true as const, groupSize: GROUP_SIZE, quorum: QUORUM,
       myFunds: mine.map(f => {
         const list = members.filter(m => m.fund_id === f.id);
-        return { fundId: f.id, name: f.name, ...money(db, f.id), incomeKnown: fundIncomeVnd(f.id) !== null,
+        return { fundId: f.id, name: f.name, ...money(db, f.id), incomeKnown: fundIncomeVnd(f.id) !== null, outflows: outflowsOf(db, f.id),
           ready: list.filter(m => m.status === 'active').length >= GROUP_SIZE,
           members: list.map(m => ({ userId: String(m.user_id), username: people.get(String(m.user_id))?.username ?? '?', name: person(String(m.user_id)), status: String(m.status) })) };
       }),
@@ -453,7 +518,8 @@ export function disbursementOverview(userId: string, now = Date.now()) {
         const f = funds.get(String(m.fund_id));
         return { fundId: String(m.fund_id), fundName: f?.name ?? 'Quỹ', ownerName: f ? person(f.ownerId) : '' };
       }),
-      approverOf: [...activeIn].map(id => ({ fundId: id, fundName: funds.get(id)?.name ?? 'Quỹ', ownerName: person(funds.get(id)?.ownerId ?? '') })),
+      // Approvers oversee the fund: they see its figures and every outflow, including "không thuộc quỹ".
+      approverOf: [...activeIn].map(id => ({ fundId: id, fundName: funds.get(id)?.name ?? 'Quỹ', ownerName: person(funds.get(id)?.ownerId ?? ''), ...money(db, id), outflows: outflowsOf(db, id) })),
       proposals: rows.map(r => {
         const own = r.proposer_id === userId, isOwner = funds.get(String(r.fund_id))?.ownerId === userId;
         const current = votes.filter(v => v.proposal_id === r.id && v.version === r.version);
@@ -469,7 +535,7 @@ export function disbursementOverview(userId: string, now = Date.now()) {
           myVote: myVote ? String(myVote.decision) : null,
           canVote: approver && !own && r.status === 'pending' && !myVote,
           canEdit: own && r.status === 'pending', canCancel: own && (r.status === 'pending' || r.status === 'approved'),
-          canReport: isOwner && r.status === 'approved', canAddVoucher: isOwner && r.status === 'reported',
+          canReport: isOwner && r.status === 'approved', outflow: matched.get(String(r.id)) ?? null, canAddVoucher: isOwner && SPENT.includes(String(r.status)),
           vouchers: vouchers.filter(v => v.proposalId === r.id).map(v => ({ id: v.id, label: v.label, type: v.type, size: v.size, sha256: v.sha256, uploadedAt: v.uploadedAt, withdrawnAt: v.withdrawnAt })),
           createdAt: iso(r.created_at), approvedAt: iso(r.approved_at), reportedAt: iso(r.reported_at), transferDate: r.transfer_date == null ? null : String(r.transfer_date),
           reportNote: r.report_note == null ? null : String(r.report_note),
@@ -490,12 +556,24 @@ export function publicDisbursements(now = Date.now()) {
       FROM disb_proposals p JOIN disb_versions v ON v.proposal_id=p.id AND v.version=p.version ORDER BY p.created_at DESC LIMIT 200`).all();
     const funds = fundsById([...new Set(rows.map(r => String(r.fund_id)))]);
     const vouchers = vouchersOf(db, rows.map(r => String(r.id)));
+    const matched = matchesOf(db, rows.map(r => String(r.id)));
+    const fundIds = [...new Set([...rows.map(r => String(r.fund_id)), ...db.prepare('SELECT DISTINCT fund_id FROM disb_members').all().map(r => String(r.fund_id))])];
+    const names = fundsById(fundIds);
     return {
       enabled: true as const, simulation: true as const, quorum: QUORUM, groupSize: GROUP_SIZE,
+      // Spending per fund as far as bank "out" notifications show it. No balance is published:
+      // opening balance and full coverage of outflows are not known.
+      funds: fundIds.map(id => {
+        const m = money(db, id), o = outflowsOf(db, id);
+        return { fundName: names.get(id)?.name ?? 'Quỹ', spentVnd: String(m.spentVnd), unexplainedVnd: String(m.unexplainedVnd), committedVnd: String(m.committedVnd + m.reportedVnd),
+          unexplained: o.filter(x => x.status === 'needs_explanation' && !x.proposalId).map(x => ({ amountVnd: String(x.amountVnd), at: x.at, reason: x.reason })),
+          notFundCount: o.filter(x => x.status === 'not-fund').length, unclassifiedCount: o.filter(x => !x.status).length };
+      }),
       proposals: rows.map(r => ({ id: String(r.id).slice(0, 8), fundName: funds.get(String(r.fund_id))?.name ?? 'Quỹ', status: String(r.status), statusText: STATUS_TEXT[String(r.status)],
         version: Number(r.version), recipientName: String(r.recipient_name), accountLastFour: String(r.recipient_account).slice(-4), purpose: String(r.purpose),
         amountVnd: String(r.amount), deadline: String(r.deadline), approvals: Number(r.approvals), createdAt: iso(r.created_at), approvedAt: iso(r.approved_at),
         transferDate: r.transfer_date == null ? null : String(r.transfer_date),
+        outflow: (({ amountVnd, at, reason, checkedAt }) => ({ amountVnd, at, reason, checkedAt }))(matched.get(String(r.id)) ?? { amountVnd: null, at: null, reason: null, checkedAt: null }),
         vouchers: vouchers.filter(v => v.proposalId === r.id).map(v => ({ id: v.id, label: v.label, type: v.type, size: v.size, sha256: v.sha256, uploadedAt: v.uploadedAt, withdrawnAt: v.withdrawnAt })) })),
     };
   } finally { db.close(); }

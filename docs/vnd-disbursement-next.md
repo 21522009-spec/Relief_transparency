@@ -25,7 +25,17 @@ Trên Azure, trang `/disbursements` vẫn chỉ giải thích trạng thái ch�
 - File lưu ở `VOUCHER_DIR` (mặc định thư mục `vouchers` cạnh sổ đề nghị chi), ngoài mã nguồn. Mỗi lần đọc đều băm lại; file bị sửa trên đĩa thì trả 410 thay vì phục vụ dưới mã đã công bố. Khi triển khai thật cần sao lưu thư mục này cùng sổ.
 - Gỡ chứng từ (ví dụ quên che số điện thoại): file bị xóa, bản ghi, mã SHA-256 và thời điểm gỡ vẫn giữ. Lý do gỡ không công khai. Bản ghi chứng từ không xóa hay sửa được (trigger).
 - Trang công khai hiện tên, loại, dung lượng, thời điểm và SHA-256 đầy đủ, kèm ô “Kiểm tra file” tính hash ngay trong trình duyệt. Trang ghi rõ hash chỉ cho biết file có bị sửa sau khi đăng, không chứng minh chứng từ là thật.
-- Chưa làm: bước C (khớp tiền ra với đề nghị, “Cần giải trình”), đổi thành viên nhóm, xác minh danh tính 5 người duyệt.
+
+**Cập nhật 30/12/2026, bước C, chỉ mô phỏng: khớp tiền ra với đề nghị chi** (`classifyOutflow` trong `disbursement-store.ts`, `fundOutflows` chỉ đọc trong `live-donations.ts`, test `outflow.test.ts`).
+- Nguồn là báo nợ ngân hàng qua SePay (`live_events` có `outcome='outgoing'`). Sổ tiền thật chỉ được đọc. Khoản ngân hàng không báo sẽ không có, nên trang ghi rõ danh sách chưa chắc đầy đủ và không công bố số dư. Chưa kiểm tra được kết nối BIDV hiện tại có báo tiền ra hay không.
+- Chủ quỹ phân loại từng khoản một lần, không sửa được, bắt buộc ghi căn cứ. Có ba lựa chọn:
+  - **Khớp với đề nghị đã báo chi:** “Đã đối soát” nếu đúng số được duyệt và tiền ra sau khi đủ duyệt; ngược lại là “Cần giải trình” kèm lý do (lệch số tiền, hoặc chi trước khi đủ 3 người duyệt). Mỗi đề nghị gắn một khoản tiền ra. Không có khớp tự động.
+  - **Tiền của quỹ nhưng chưa có đề nghị:** “Cần giải trình”, công khai số tiền, thời điểm và lý do.
+  - **Không thuộc quỹ** (ví dụ chi cá nhân trên cùng tài khoản): công khai chỉ số khoản; nhóm duyệt thấy đủ số tiền và căn cứ.
+- Số liệu: đề nghị đã báo chi giữ chỗ bằng số được duyệt cho đến khi khớp; sau đó dùng số tiền ra thật thay vào, nên không bị trừ hai lần. Tiền ra cần giải trình cũng trừ đúng một lần. Còn có thể đề nghị = đã nhận − đang chờ/đã duyệt − đã báo chi chưa khớp − đã chi theo báo nợ.
+- Trang công khai `/disbursements` hiện cho mỗi quỹ: đã chi theo báo nợ, phần cần giải trình, số khoản không thuộc quỹ và chưa phân loại; với mỗi đề nghị: kết quả đối chiếu, nguồn và thời điểm kiểm tra. Không hiện căn cứ, mã SePay hay số tiền của khoản không thuộc quỹ. Trang quỹ `/funds/<mã>` vẫn ghi “Chưa đủ dữ liệu đối soát chi”.
+- Phân loại và trạng thái không sửa hay xóa được (trigger). Sửa sai cần một bước bổ sung chưa làm.
+- Chưa làm: sửa sai phân loại bằng bản ghi bổ sung, một khoản chi chia nhiều lần chuyển, đổi thành viên nhóm, xác minh danh tính 5 người duyệt, kiểm tra quyền đọc tiền ra của kết nối BIDV.
 
 ## Điều kiện trước khi mở
 

@@ -2,10 +2,10 @@ import { FiatError } from './fiat-error';
 import { guardLocal, readBody } from './fiat-security';
 import { createOwnerFund, limitOwnerAttempts, loginOwner, logoutOwner, ownerEnabled, ownerOverview, registerOwner, sessionOwner } from './owner-store';
 import { ownerReconciliation, resolveLiveEvent } from './live-donations';
-import { addVoucher, cancelProposal, disbursementEnabled, createProposal, disbursementOverview, editProposal, inviteApprover, reportTransfer, respondInvitation, revokeInvitation, voteProposal, withdrawVoucher } from './disbursement-store';
+import { addVoucher, cancelProposal, classifyOutflow, disbursementEnabled, createProposal, disbursementOverview, editProposal, inviteApprover, reportTransfer, respondInvitation, revokeInvitation, voteProposal, withdrawVoucher } from './disbursement-store';
 import { VOUCHER_MAX_BYTES } from './voucher-file';
 
-const DISBURSEMENT_OPS = { invite: inviteApprover, revoke: revokeInvitation, respond: respondInvitation, create: createProposal, edit: editProposal, vote: voteProposal, cancel: cancelProposal, report: reportTransfer, 'withdraw-voucher': withdrawVoucher } as const;
+const DISBURSEMENT_OPS = { invite: inviteApprover, revoke: revokeInvitation, respond: respondInvitation, create: createProposal, edit: editProposal, vote: voteProposal, cancel: cancelProposal, report: reportTransfer, 'withdraw-voucher': withdrawVoucher, 'classify-outflow': classifyOutflow } as const;
 // Raw file upload (not JSON): the body is the file itself, limited while it streams in.
 async function readFile(request: Request) {
   const declared = request.headers.get('content-length');

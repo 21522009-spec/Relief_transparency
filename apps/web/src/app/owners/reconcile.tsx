@@ -89,7 +89,7 @@ export function Reconciliation({ onCount }: { onCount?: (n: number) => void }) {
       </>}
     </section>
     <section className={styles.card} id="tien-ra"><h2>Tiền ra khỏi tài khoản ({data.outgoing.length})</h2>
-      <p>Ngân hàng báo các khoản tiền ra dưới đây. Chúng chưa được đối chiếu với đề nghị chi nào, nên trang công khai vẫn ghi “Chưa đủ dữ liệu đối soát chi”.</p>
+      <p>Ngân hàng báo các khoản tiền ra dưới đây. Trang công khai của quỹ vẫn ghi “Chưa đủ dữ liệu đối soát chi”. Khi chức năng giải ngân được mở, bạn phân loại từng khoản ở mục Giải ngân bên dưới.</p>
       {data.outgoing.length === 0 ? <p>Chưa có khoản tiền ra nào được báo.</p> : data.outgoing.map(item => <article className={styles.fund} key={item.key}>
         <p style={{ margin: 0 }}><strong>{money(item.amountVnd)}</strong> · {item.fundName} · {time(item.receivedAt)}</p>
       </article>)}
