@@ -66,6 +66,16 @@ After deploying, check from a logged-out browser: the fund page total equals
 `SELECT SUM(received_amount) FROM live_orders WHERE fund_id=? AND status='confirmed'`,
 a pending request is not counted, and `/api/live/public/receipts/RF...` is 404.
 
+## Simulated disbursement and user guide (no ledger schema change)
+
+`install-guide-release.py <source> <release>` publishes the build with steps A-C,
+statement import, corrections and `/huong-dan`. It opens exactly one route,
+`GET /huong-dan`. It refuses to run unless the service is `public-draft` with no
+`DISBURSEMENT_*` variable, so the disbursement gate stays off on Azure and
+`/api/owners/disbursement*`, `/api/owners/voucher`, `/api/owners/statement` and
+`/api/disbursements/vouchers/...` remain blocked by Nginx. The live ledger stays
+at v3; on failure the script switches back to the previous release.
+
 ## Security and operational notes
 
 - Raw URI/method allowlist intentionally rejects extra/trailing API querystrings,
