@@ -4,7 +4,19 @@
 
 Duy tự chuyển qua app ngân hàng sau khi đủ phê duyệt; web lưu và công khai chứng từ đã che thông tin riêng tư. Không tự động chuyển tiền ra ngân hàng, không có MoMo payout API. Duy chưa có 5 người phê duyệt và yêu cầu tạm để chức năng chờ cấu hình.
 
-Trang `/disbursements` hiện chỉ giải thích trạng thái chờ và quy trình. **Chưa triển khai backend đề nghị chi, phê duyệt hoặc lưu file chứng từ.** Không được coi trang này là luồng giải ngân hoàn chỉnh hoặc bật chức năng chỉ bằng đổi một biến môi trường.
+Trên Azure, trang `/disbursements` vẫn chỉ giải thích trạng thái chờ và quy trình. Không được coi trang này là luồng giải ngân hoàn chỉnh hoặc bật chức năng chỉ bằng đổi một biến môi trường.
+
+**Cập nhật 30/12/2026, bước A, chỉ mô phỏng.** Đã có backend và giao diện đề nghị chi với quy tắc duyệt 3/5 (`apps/web/src/lib/disbursement-store.ts`, `apps/web/src/app/owners/disbursements.tsx`, test `disbursement.test.ts`).
+- Chỉ bật khi đồng thời có `OWNER_PORTAL_MODE=local-preview`, `DISBURSEMENT_MODE=simulation` và `DISBURSEMENT_DB_PATH`. Ở `public-draft` (Azure) mã luôn tắt, nên mở thật cần sửa mã và rà soát. Nginx chưa mở `/api/owners/disbursement(s)`.
+- Sổ riêng `disbursements.sqlite`. Sổ chủ quỹ và sổ tiền thật chỉ được đọc, test kiểm tra sổ tiền thật không đổi.
+- Nhóm duyệt: chủ quỹ mời theo tên đăng nhập, từng người tự nhận lời. Chủ quỹ không thể ở trong nhóm của quỹ mình. Đủ 5 người đã nhận lời mới lập được đề nghị. Bản này chưa gỡ được thành viên đã nhận lời.
+- Đề nghị gồm người nhận (công khai), ngân hàng, số tài khoản (chỉ nhóm duyệt thấy, công khai 4 số cuối), mục đích, số tiền nguyên VND và thời hạn.
+- Mỗi phiếu gắn với phiên bản và hash nội dung (có nonce, không công khai). Sửa nội dung tạo phiên bản mới, phiếu cũ hết hiệu lực. Mỗi người một phiếu, từ chối phải ghi lý do. 3 phiếu duyệt thì chuyển sang “Đã duyệt, chờ chuyển”, 3 phiếu từ chối thì sang “Bị từ chối”. Quá thời hạn thì sang “Hết hạn”.
+- Trần số tiền = tiền quỹ đã nhận (tự động + chủ quỹ đối soát) trừ các đề nghị đang chờ, đã duyệt và đã báo chi. Kiểm tra lại lúc đủ phiếu.
+- Chủ quỹ báo đã chuyển bằng mã giao dịch (chỉ lưu hash, chống dùng hai lần) và ngày chuyển. Nhãn là “Người chuyển đã báo chi”, không phải ngân hàng xác nhận.
+- Nhật ký chỉ ghi thêm, phiếu và phiên bản không sửa được (trigger SQLite).
+- Trang công khai không có số tài khoản đầy đủ, tên người duyệt, ghi chú, hash hay mã giao dịch. Trang quỹ vẫn ghi “Chưa đủ dữ liệu đối soát chi” và không trừ khoản mô phỏng.
+- Chưa làm: bước B (chứng từ đã che kèm SHA-256), bước C (khớp tiền ra với đề nghị, “Cần giải trình”), đổi thành viên nhóm, xác minh danh tính 5 người duyệt.
 
 ## Điều kiện trước khi mở
 

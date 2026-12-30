@@ -1,12 +1,16 @@
 import styles from '../owners/portal.module.css';
-export default function DisbursementsPage() {
-  return <main className={styles.page}>
-    <p className={styles.eyebrow}>GIẢI NGÂN · VND THẬT</p><h1>Giải ngân qua ngân hàng</h1>
-    <aside className={styles.notice}><strong>Chờ cấu hình người phê duyệt.</strong><br />Chưa có danh sách 5 người phê duyệt. Chức năng tạo đề nghị chi, phê duyệt và ghi nhận chứng từ chưa được mở. Chưa có khoản chi VND nào được xác nhận trên trang này.</aside>
+import { publicDisbursements } from '../../lib/disbursement-store';
+export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Giải ngân VND · Relief Transparency' };
+
+const money = (v: string) => new Intl.NumberFormat('vi-VN').format(Number(v)) + ' ₫';
+const day = (v: string) => v.split('-').reverse().join('/');
+function Process() {
+  return <>
     <section className={styles.card}><h2>Quy trình đã thống nhất</h2><ol>
       <li>Chủ quỹ lập đề nghị, ghi rõ mục đích, số tiền và người nhận.</li>
-      <li>Ít nhất 3 trong 5 người được phân quyền duyệt cùng một nội dung.</li>
-      <li>Sau khi đủ phê duyệt, Duy tự chuyển bằng app ngân hàng.</li>
+      <li>Ít nhất 3 trong 5 người được phân quyền duyệt cùng một nội dung. Sửa nội dung thì phải duyệt lại.</li>
+      <li>Sau khi đủ phê duyệt, chủ tài khoản tự chuyển bằng app ngân hàng.</li>
       <li>Đăng chứng từ đã che dữ liệu riêng tư để mọi người xem và đối chiếu hash.</li>
     </ol></section>
     <section className={styles.card}><h2>Cách ghi nhận minh bạch</h2>
@@ -14,5 +18,27 @@ export default function DisbursementsPage() {
       <p>Phê duyệt trên web là quy trình quản lý. Nó không khóa tài khoản ngân hàng và không ngăn chủ tài khoản chuyển tiền ngoài website. Multi-sig rVND áp dụng cho token thử nghiệm, không tự giải ngân VND.</p>
       <p>Không công khai CCCD, địa chỉ, số tài khoản đầy đủ hoặc chứng từ chưa che thông tin riêng tư.</p>
     </section>
+  </>;
+}
+export default function DisbursementsPage() {
+  let data: ReturnType<typeof publicDisbursements> = { enabled: false };
+  try { data = publicDisbursements(); } catch { /* unavailable: show the pending notice */ }
+  return <main className={styles.page}>
+    <p className={styles.eyebrow}>GIẢI NGÂN · VND</p><h1>Giải ngân qua ngân hàng</h1>
+    {!data.enabled ? <aside className={styles.notice}><strong>Chờ cấu hình người phê duyệt.</strong><br />Chưa có danh sách 5 người phê duyệt. Chức năng tạo đề nghị chi, phê duyệt và ghi nhận chứng từ chưa được mở. Chưa có khoản chi VND nào được xác nhận trên trang này.</aside>
+    : <>
+      <aside className={styles.notice}><strong>Mô phỏng bằng dữ liệu giả.</strong> Các đề nghị dưới đây không phải khoản chi thật và không được trừ vào quỹ thật. Chưa có khoản chi VND nào được xác nhận.</aside>
+      <section className={styles.card}><h2>Các đề nghị chi ({data.proposals.length})</h2>
+        {data.proposals.length === 0 && <p>Chưa có đề nghị chi nào.</p>}
+        {data.proposals.map(p => <article className={styles.fund} key={p.id}>
+          <span className={styles.badge}>{p.statusText}</span>{p.status === 'pending' && <span className={styles.badge} style={{ marginLeft: 8 }}>Đã duyệt {p.approvals}/{data.quorum}</span>}
+          <h3 style={{ fontSize: 24, margin: '10px 0 4px' }}>{money(p.amountVnd)}</h3>
+          <p style={{ margin: 0 }}><strong>{p.fundName}</strong> chi cho <strong>{p.recipientName}</strong> · tài khoản đuôi {p.accountLastFour}</p>
+          <p style={{ margin: '6px 0' }}>{p.purpose}</p>
+          <small>Mã đề nghị {p.id} · phiên bản {p.version} · thời hạn {day(p.deadline)}{p.transferDate ? ` · người chuyển báo đã chi ngày ${day(p.transferDate)}, chưa có xác nhận độc lập của ngân hàng` : ''}</small>
+        </article>)}
+      </section>
+    </>}
+    <Process />
   </main>;
 }

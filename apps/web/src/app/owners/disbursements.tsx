@@ -1,0 +1,180 @@
+'use client';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import styles from './portal.module.css';
+
+type Member = { userId: string; username: string; name: string; status: string };
+type MyFund = { fundId: string; name: string; incomeVnd: number; committedVnd: number; reportedVnd: number; availableVnd: number; incomeKnown: boolean; ready: boolean; members: Member[] };
+type Vote = { name: string; decision: string; note: string | null; at: string | null };
+type Proposal = { id: string; fundId: string; fundName: string; role: string; proposer: string; status: string; statusText: string; version: number; contentHash: string;
+  recipientName: string; recipientBank: string; recipientAccount: string; purpose: string; amountVnd: string; deadline: string; approvals: number; rejections: number;
+  votes: Vote[]; myVote: string | null; canVote: boolean; canEdit: boolean; canCancel: boolean; canReport: boolean; createdAt: string | null; approvedAt: string | null;
+  reportedAt: string | null; transferDate: string | null; reportNote: string | null; history: { at: string | null; who: string; what: string; version: number | null }[] };
+type Data = { enabled: false } | { enabled: true; groupSize: number; quorum: number; myFunds: MyFund[]; invitations: { fundId: string; fundName: string; ownerName: string }[];
+  approverOf: { fundId: string; fundName: string; ownerName: string }[]; proposals: Proposal[] };
+
+const money = (v: number | string) => new Intl.NumberFormat('vi-VN').format(Number(v)) + ' ₫';
+const time = (v: string | null) => v ? new Date(v).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour12: false }) : '—';
+const day = (v: string) => v.split('-').reverse().join('/');
+const today = () => new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+const row = { display: 'flex', gap: 10, flexWrap: 'wrap' as const, alignItems: 'center' };
+const ok = { background: '#1d3a30', padding: 12, borderRadius: 10 };
+const STATUS_COLOR: Record<string, string> = { pending: '#33264f', approved: '#1d3a30', reported: '#1d3a30', rejected: '#4a1f2a', cancelled: '#2a3142', expired: '#2a3142' };
+
+async function send(op: string, body: Record<string, unknown>) {
+  const response = await fetch('/api/owners/disbursement', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op, ...body }) });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || 'Chưa lưu được. Kiểm tra kết nối rồi thử lại.');
+  return result;
+}
+function Pending() {
+  return <section className={styles.card} id="giai-ngan"><h2>Đề nghị chi và phê duyệt</h2>
+    <p><strong>Đang chờ.</strong> Chưa có nhóm 5 người có quyền duyệt, nên chưa thể lập đề nghị chi trên website. Khi có, mỗi khoản chi cần ít nhất 3 người khác nhau duyệt cùng nội dung trước khi chủ tài khoản tự chuyển bằng app ngân hàng.</p>
+    <a href="/disbursements" style={{ color: '#c7b8ff' }}>Xem quy trình giải ngân</a>
+  </section>;
+}
+function Action({ label, run, done, success, children, secondary, disabled }: { label: string; run: () => Promise<unknown>; done: (m: string) => void; success: string; children?: ReactNode; secondary?: boolean; disabled?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return <form onSubmit={async (e: FormEvent) => { e.preventDefault(); setBusy(true); setError(''); try { await run(); done(success); } catch (x) { setError(x instanceof Error ? x.message : 'Có lỗi.'); } finally { setBusy(false); } }}>
+    {children}
+    {error && <p role="alert" style={{ color: '#ffb3c1', margin: 0 }}>{error}</p>}
+    <div style={row}><button className={secondary ? styles.secondary : undefined} style={secondary ? { marginTop: 0 } : undefined} disabled={busy || disabled}>{busy ? 'Đang lưu…' : label}</button></div>
+  </form>;
+}
+function ProposalForm({ fund, initial, onDone, onCancel }: { fund: { fundId: string; name: string; availableVnd: number }; initial?: Proposal; onDone: (m: string) => void; onCancel?: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setBusy(true); setError('');
+    const form = event.currentTarget;
+    try {
+      const body = Object.fromEntries(new FormData(form));
+      await send(initial ? 'edit' : 'create', initial ? { ...body, id: initial.id } : { ...body, fundId: fund.fundId });
+      form.reset();
+      onDone(initial ? 'Đã lưu nội dung mới. Các lượt duyệt trước không còn hiệu lực, người duyệt cần duyệt lại.' : 'Đã gửi đề nghị chi. Nhóm duyệt sẽ thấy đề nghị này khi đăng nhập.');
+    } catch (x) { setError(x instanceof Error ? x.message : 'Có lỗi.'); } finally { setBusy(false); }
+  }
+  return <form onSubmit={submit}>
+    {initial && <p style={{ margin: 0, fontWeight: 700 }}>Sửa nội dung sẽ tạo phiên bản mới. {initial.approvals > 0 ? `${initial.approvals} lượt duyệt hiện có sẽ mất hiệu lực.` : ''}</p>}
+    <label>Người hoặc đơn vị nhận (hiện công khai)<input name="recipientName" required minLength={2} maxLength={120} defaultValue={initial?.recipientName} placeholder="Ví dụ: Trạm y tế xã A" /><small>Không ghi số CCCD, số điện thoại hay địa chỉ nhà.</small></label>
+    <label>Ngân hàng nhận<input name="recipientBank" required minLength={2} maxLength={60} defaultValue={initial?.recipientBank} placeholder="Ví dụ: Vietcombank" /></label>
+    <label>Số tài khoản nhận<input name="recipientAccount" required inputMode="numeric" pattern="[0-9 .\-]{6,30}" defaultValue={initial?.recipientAccount} /><small>Chỉ nhóm duyệt thấy đầy đủ. Trang công khai chỉ hiện 4 số cuối.</small></label>
+    <label>Mục đích chi<textarea name="purpose" required minLength={10} maxLength={1000} rows={3} defaultValue={initial?.purpose} placeholder="Ví dụ: Mua 200 thùng nước uống cho điểm sơ tán" /></label>
+    <label>Số tiền (VND)<input name="amountVnd" required inputMode="numeric" pattern="[0-9 .,]{1,15}" defaultValue={initial?.amountVnd} /><small>Còn có thể đề nghị: {money(Math.max(0, fund.availableVnd + (initial ? Number(initial.amountVnd) : 0)))}.</small></label>
+    <label>Thời hạn chi<input name="deadline" type="date" required min={today()} defaultValue={initial?.deadline} /><small>Quá hạn mà chưa báo chi thì đề nghị tự hết hiệu lực.</small></label>
+    {error && <p role="alert" style={{ color: '#ffb3c1', margin: 0 }}>{error}</p>}
+    <div style={row}><button disabled={busy}>{busy ? 'Đang gửi…' : initial ? 'Lưu nội dung mới' : 'Gửi đề nghị chi'}</button>
+      {onCancel && <button type="button" className={styles.secondary} style={{ marginTop: 0 }} onClick={onCancel} disabled={busy}>Hủy</button>}</div>
+  </form>;
+}
+function ProposalCard({ p, fund, reload }: { p: Proposal; fund?: MyFund; reload: (m: string) => void }) {
+  const [open, setOpen] = useState<'' | 'approve' | 'reject' | 'edit' | 'cancel' | 'report'>('');
+  const [note, setNote] = useState('');
+  const close = (m: string) => { setOpen(''); setNote(''); reload(m); };
+  return <article className={styles.fund}>
+    <div style={row}><span className={styles.badge} style={{ background: STATUS_COLOR[p.status] }}>{p.statusText}</span>
+      {p.status === 'pending' && <span className={styles.badge}>Đã duyệt {p.approvals}/3{p.rejections ? ` · ${p.rejections} từ chối` : ''}</span>}
+      <small>{p.fundName} · phiên bản {p.version}</small></div>
+    <h3 style={{ fontSize: 26, margin: '10px 0 4px' }}>{money(p.amountVnd)}</h3>
+    <p style={{ margin: 0 }}>Cho <strong>{p.recipientName}</strong> · {p.recipientBank} · số tài khoản <strong>{p.recipientAccount}</strong></p>
+    <p style={{ margin: '6px 0' }}>{p.purpose}</p>
+    <p style={{ margin: 0 }}><small>Thời hạn {day(p.deadline)} · lập bởi {p.proposer} lúc {time(p.createdAt)}</small></p>
+    {p.status === 'reported' && <p style={ok}>Chủ tài khoản báo đã chuyển ngày {day(p.transferDate!)}{p.reportNote ? ` · ${p.reportNote}` : ''}. Đây là lời khai của người chuyển, chưa được ngân hàng xác nhận độc lập.</p>}
+    {p.votes.length > 0 && <ul style={{ margin: '8px 0', paddingLeft: 20 }}>{p.votes.map((v, i) => <li key={i}>{v.name}: {v.decision === 'approve' ? 'Duyệt' : 'Từ chối'}{v.note ? ` · “${v.note}”` : ''} <small>({time(v.at)})</small></li>)}</ul>}
+    {p.myVote && <p style={{ margin: 0 }}><small>Bạn đã {p.myVote === 'approve' ? 'duyệt' : 'từ chối'} nội dung này.</small></p>}
+
+    {open === 'approve' || open === 'reject' ? <Action label={open === 'approve' ? 'Xác nhận duyệt' : 'Xác nhận từ chối'} done={close} success={open === 'approve' ? 'Đã ghi phiếu duyệt của bạn.' : 'Đã ghi phiếu từ chối của bạn.'} disabled={open === 'reject' && note.trim().length < 5}
+        run={() => send('vote', { id: p.id, version: p.version, contentHash: p.contentHash, decision: open, note })}>
+        <p style={{ margin: 0, fontWeight: 700 }}>{open === 'approve' ? `Bạn đồng ý chi ${money(p.amountVnd)} cho ${p.recipientName}, tài khoản ${p.recipientAccount} tại ${p.recipientBank}? Không thể đổi phiếu.` : 'Từ chối đề nghị này? Không thể đổi phiếu.'}</p>
+        <label>{open === 'reject' ? 'Lý do (bắt buộc)' : 'Ghi chú (không bắt buộc)'}<textarea value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={300} required={open === 'reject'} /></label>
+        <small>Ghi chú chỉ chủ quỹ và nhóm duyệt thấy.</small>
+        <button type="button" className={styles.secondary} style={{ marginTop: 0, justifySelf: 'start' }} onClick={() => setOpen('')}>Quay lại</button>
+      </Action>
+    : open === 'edit' && fund ? <ProposalForm fund={fund} initial={p} onDone={close} onCancel={() => setOpen('')} />
+    : open === 'cancel' ? <Action label="Xác nhận hủy" done={close} success="Đã hủy đề nghị." run={() => send('cancel', { id: p.id })}>
+        <p style={{ margin: 0, fontWeight: 700 }}>Hủy đề nghị này? Không thể mở lại. Muốn chi lại thì lập đề nghị mới.</p>
+        <button type="button" className={styles.secondary} style={{ marginTop: 0, justifySelf: 'start' }} onClick={() => setOpen('')}>Quay lại</button>
+      </Action>
+    : open === 'report' ? <Action label="Lưu báo đã chuyển" done={close} success="Đã lưu. Trang công khai ghi “Người chuyển đã báo chi”." run={async () => {
+          const form = document.getElementById(`report-${p.id}`) as HTMLFieldSetElement;
+          const get = (n: string) => (form.querySelector(`[name=${n}]`) as HTMLInputElement).value;
+          return send('report', { id: p.id, transferRef: get('transferRef'), transferDate: get('transferDate'), note: get('note') });
+        }}>
+        <fieldset id={`report-${p.id}`} style={{ border: 0, padding: 0, margin: 0, display: 'grid', gap: 14 }}>
+          <p style={{ margin: 0, fontWeight: 700 }}>Chỉ bấm sau khi bạn đã tự chuyển {money(p.amountVnd)} bằng app ngân hàng. Website không chuyển tiền.</p>
+          <label>Mã giao dịch trong biên lai ngân hàng<input name="transferRef" required minLength={4} maxLength={64} /><small>Chỉ dùng để chống ghi trùng, không hiện công khai.</small></label>
+          <label>Ngày chuyển<input name="transferDate" type="date" required max={today()} defaultValue={today()} /></label>
+          <label>Ghi chú (không bắt buộc)<input name="note" maxLength={300} /></label>
+        </fieldset>
+        <button type="button" className={styles.secondary} style={{ marginTop: 0, justifySelf: 'start' }} onClick={() => setOpen('')}>Quay lại</button>
+      </Action>
+    : <div style={{ ...row, marginTop: 12 }}>
+        {p.canVote && <><button onClick={() => setOpen('approve')}>Duyệt</button><button className={styles.secondary} style={{ marginTop: 0 }} onClick={() => setOpen('reject')}>Từ chối</button></>}
+        {p.canReport && <button onClick={() => setOpen('report')}>Tôi đã chuyển tiền</button>}
+        {p.canEdit && fund && <button className={styles.secondary} style={{ marginTop: 0 }} onClick={() => setOpen('edit')}>Sửa nội dung</button>}
+        {p.canCancel && <button className={styles.secondary} style={{ marginTop: 0 }} onClick={() => setOpen('cancel')}>Hủy đề nghị</button>}
+      </div>}
+    <details style={{ marginTop: 8 }}><summary style={{ cursor: 'pointer', minHeight: 44 }}>Lịch sử ({p.history.length})</summary>
+      <ul style={{ paddingLeft: 20 }}>{p.history.map((h, i) => <li key={i}><small>{time(h.at)} · {h.who}: {h.what}{h.version ? ` (phiên bản ${h.version})` : ''}</small></li>)}</ul>
+    </details>
+  </article>;
+}
+function Group({ fund, size, reload }: { fund: MyFund; size: number; reload: (m: string) => void }) {
+  const active = fund.members.filter(m => m.status === 'active').length;
+  const [username, setUsername] = useState('');
+  return <div>
+    <h3 style={{ margin: '0 0 6px' }}>Nhóm duyệt: {active}/{size} người đã nhận lời</h3>
+    <p style={{ margin: 0 }}>Mỗi khoản chi cần 3 người trong nhóm duyệt cùng một nội dung. Bạn là chủ quỹ nên không nằm trong nhóm và không tự duyệt.</p>
+    <ul style={{ paddingLeft: 20 }}>{fund.members.map(m => <li key={m.userId} style={{ marginBottom: 6 }}>{m.name} (@{m.username}) · {m.status === 'active' ? 'Đã nhận lời' : 'Chờ trả lời'}
+      {m.status === 'invited' && <button className={styles.secondary} style={{ marginTop: 0, marginLeft: 10, padding: '6px 12px' }}
+        onClick={() => void send('revoke', { fundId: fund.fundId, userId: m.userId }).then(() => reload('Đã thu hồi lời mời.'), e => reload(e.message))}>Thu hồi</button>}</li>)}</ul>
+    {fund.members.length < size && <Action label="Gửi lời mời" success="Đã gửi lời mời. Người được mời cần đăng nhập và bấm Nhận lời." done={m => { setUsername(''); reload(m); }}
+        run={() => send('invite', { fundId: fund.fundId, username })} disabled={username.trim().length < 3}>
+      <label>Tên đăng nhập của người bạn muốn mời<input value={username} onChange={e => setUsername(e.target.value)} placeholder="Ví dụ: nguyenvana" maxLength={64} /><small>Người đó cần tự đăng ký tài khoản ở trang này trước.</small></label>
+    </Action>}
+    {fund.members.length >= size && active < size && <p><small>Đang chờ {size - active} người trả lời.</small></p>}
+  </div>;
+}
+export function Disbursements() {
+  const [data, setData] = useState<Data | null>(null);
+  const [message, setMessage] = useState('');
+  async function load(m = '') {
+    try {
+      const response = await fetch('/api/owners/disbursements', { cache: 'no-store' });
+      setData(response.ok ? await response.json() : { enabled: false });
+    } catch { setData({ enabled: false }); }
+    setMessage(m);
+  }
+  useEffect(() => { void load(); }, []);
+  if (!data) return <section className={styles.card} id="giai-ngan"><h2>Đề nghị chi và phê duyệt</h2><p role="status">Đang tải…</p></section>;
+  if (!data.enabled) return <Pending />;
+  const fundOf = new Map(data.myFunds.map(f => [f.fundId, f]));
+  const toVote = data.proposals.filter(p => p.canVote);
+  return <section className={styles.card} id="giai-ngan"><h2>Đề nghị chi và phê duyệt</h2>
+    <aside className={styles.notice} style={{ marginTop: 0 }}><strong>Mô phỏng.</strong> Đây là bản thử bằng dữ liệu giả, chưa có tiền thật nào được chi qua website. Duyệt trên website là bản ghi quản lý: nó không khóa tài khoản ngân hàng và không tự chuyển tiền.</aside>
+    {message && <p role="status" style={ok}>{message}</p>}
+
+    {data.invitations.map(i => <article className={styles.fund} key={i.fundId}>
+      <h3 style={{ margin: 0 }}>Lời mời tham gia nhóm duyệt</h3>
+      <p>{i.ownerName} mời bạn duyệt các khoản chi của quỹ “{i.fundName}”. Mỗi khoản chi cần 3 trong 5 người duyệt. Bạn nên nhận lời nếu sẵn sàng đọc kỹ từng đề nghị.</p>
+      <div style={row}><button onClick={() => void send('respond', { fundId: i.fundId, accept: true }).then(() => load('Bạn đã vào nhóm duyệt.'), e => load(e.message))}>Nhận lời</button>
+        <button className={styles.secondary} style={{ marginTop: 0 }} onClick={() => void send('respond', { fundId: i.fundId, accept: false }).then(() => load('Đã từ chối lời mời.'), e => load(e.message))}>Từ chối</button></div>
+    </article>)}
+
+    {toVote.length > 0 && <p style={{ ...ok, background: '#33264f' }}><strong>Có {toVote.length} đề nghị đang chờ bạn duyệt.</strong> Đọc kỹ người nhận, số tài khoản và số tiền trước khi bấm.</p>}
+
+    {data.myFunds.map(f => <article className={styles.fund} key={f.fundId}>
+      <h3 style={{ margin: '0 0 10px' }}>{f.name}</h3>
+      <p style={{ margin: 0 }}>Đã nhận {money(f.incomeVnd)} · Đang chờ hoặc đã duyệt {money(f.committedVnd)} · Đã báo chi {money(f.reportedVnd)} · <strong>Còn có thể đề nghị {money(Math.max(0, f.availableVnd))}</strong></p>
+      {!f.incomeKnown && <p><small>Quỹ này chưa kết nối nhận tiền nên chưa có tiền để đề nghị chi.</small></p>}
+      <Group fund={f} size={data.groupSize} reload={load} />
+      {f.ready && <details style={{ marginTop: 12 }}><summary style={{ cursor: 'pointer', minHeight: 44, fontWeight: 700 }}>Lập đề nghị chi mới</summary>
+        <ProposalForm fund={f} onDone={load} /></details>}
+    </article>)}
+
+    <h3 style={{ marginTop: 24 }}>Các đề nghị ({data.proposals.length})</h3>
+    {data.proposals.length === 0 && <p>Chưa có đề nghị chi nào.</p>}
+    {[...data.proposals].sort((a, b) => Number(b.canVote || b.canReport) - Number(a.canVote || a.canReport)).map(p => <ProposalCard key={p.id + p.version} p={p} fund={fundOf.get(p.fundId)} reload={load} />)}
+    <a href="/disbursements" style={{ color: '#c7b8ff' }}>Xem trang công khai các đề nghị chi</a>
+  </section>;
+}

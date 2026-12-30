@@ -2,6 +2,7 @@
 import { FormEvent, useEffect, useState } from 'react';
 import styles from './portal.module.css';
 import { Reconciliation } from './reconcile';
+import { Disbursements } from './disbursements';
 type Overview = { user: { name: string; username: string }; funds: { id: string; name: string; purpose: string; canReceive: boolean; bankVerified: boolean; bank?: string; lastFour?: string }[] };
 export default function OwnerPortal() {
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -64,10 +65,7 @@ export default function OwnerPortal() {
         {!overview.funds.length && <p>Bạn chưa tạo quỹ nào.</p>}
         {overview.funds.map(fund => <article className={styles.fund} key={fund.id}><span className={styles.badge}>{fund.canReceive ? 'Đang nhận VND thật' : 'Bản nháp · Chưa nhận tiền'}</span><h3>{fund.name}</h3><p>{fund.purpose}</p><small>Mã quỹ: {fund.id}</small><p>{fund.bankVerified ? `${fund.bank} · VA ••••${fund.lastFour}` : 'Ngân hàng: chưa xác minh'}</p>{fund.bankVerified ? <a href={`/funds/${fund.id}`} style={{color:'#c7b8ff'}}>Mở trang công khai của quỹ</a> : <p>Liên hệ người vận hành để xác minh liên kết SePay của chính bạn. Không gửi mật khẩu hoặc khóa qua mô tả quỹ.</p>}</article>)}
       </section></div>
-      <section className={styles.card} id="giai-ngan"><h2>Đề nghị chi và phê duyệt</h2>
-        <p><strong>Đang chờ.</strong> Chưa có nhóm 5 người có quyền duyệt, nên chưa thể lập đề nghị chi trên website. Khi có, mỗi khoản chi cần ít nhất 3 người khác nhau duyệt cùng nội dung trước khi chủ tài khoản tự chuyển bằng app ngân hàng.</p>
-        <a href="/disbursements" style={{ color: '#c7b8ff' }}>Xem quy trình giải ngân</a>
-      </section>
+      <Disbursements />
     </>}
   </main>;
 }

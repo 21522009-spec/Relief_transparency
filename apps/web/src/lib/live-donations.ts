@@ -418,3 +418,12 @@ export function resolveLiveEvent(ownerId: string, input: Record<string, unknown>
     return { ok: true, receiptId };
   } finally { db.close(); }
 }
+
+// Confirmed income of one fund (auto-matched + owner-reconciled), for spending caps elsewhere.
+// Read-only use: nothing outside this module may write to the live ledger.
+export function fundIncomeVnd(fundId: string): number | null {
+  const connection = liveConnections().find(c => c.fundId === fundId);
+  if (!connection) return null;
+  const db = database();
+  try { return Number(incomeOf(db, connection, 0).confirmedAmountVnd); } finally { db.close(); }
+}

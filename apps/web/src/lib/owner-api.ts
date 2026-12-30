@@ -2,6 +2,9 @@ import { FiatError } from './fiat-error';
 import { guardLocal, readBody } from './fiat-security';
 import { createOwnerFund, limitOwnerAttempts, loginOwner, logoutOwner, ownerEnabled, ownerOverview, registerOwner, sessionOwner } from './owner-store';
 import { ownerReconciliation, resolveLiveEvent } from './live-donations';
+import { cancelProposal, createProposal, disbursementOverview, editProposal, inviteApprover, reportTransfer, respondInvitation, revokeInvitation, voteProposal } from './disbursement-store';
+
+const DISBURSEMENT_OPS = { invite: inviteApprover, revoke: revokeInvitation, respond: respondInvitation, create: createProposal, edit: editProposal, vote: voteProposal, cancel: cancelProposal, report: reportTransfer } as const;
 
 function cookieName() { return process.env.OWNER_PORTAL_MODE === 'public-draft' ? '__Secure-relief_owner' : 'relief_owner_preview'; }
 export function guardOwner(request: Request) {
@@ -33,6 +36,14 @@ export async function ownerApi(request: Request, action: string) {
     else if (action === 'reconcile' && request.method === 'POST') {
       const owner = sessionOwner(token(request));
       result = resolveLiveEvent(owner, await readBody(request));
+    }
+    else if (action === 'disbursements' && request.method === 'GET') result = disbursementOverview(sessionOwner(token(request)));
+    else if (action === 'disbursement' && request.method === 'POST') {
+      const owner = sessionOwner(token(request));
+      const body = await readBody(request);
+      const op = typeof body.op === 'string' && Object.hasOwn(DISBURSEMENT_OPS, body.op) ? DISBURSEMENT_OPS[body.op as keyof typeof DISBURSEMENT_OPS] : null;
+      if (!op) throw new FiatError(400, 'Thao tác không hợp lệ.');
+      result = op(owner, body);
     }
     else if (action === 'logout' && request.method === 'POST') {
       logoutOwner(token(request));

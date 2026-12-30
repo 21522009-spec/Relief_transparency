@@ -1,0 +1,411 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { FiatError } from './fiat-error';
+import { fundIncomeVnd } from './live-donations';
+
+// Disbursement proposals with a 3-of-5 approval rule. SIMULATION ONLY for now (Duy's decision,
+// 04/12/2026): there is no real group of 5 approvers yet. The feature is hard-disabled in
+// public-draft (Azure) regardless of any other variable; opening it there needs a code change
+// and review, not an env flip (docs/vnd-disbursement-next.md).
+//
+// Approval on this website is a governance record. It does not lock the bank account and does
+// not move money: after quorum the account holder transfers in the banking app and reports it.
+// Data lives in its own SQLite file; the owners ledger and the live ledger are only read.
+export function disbursementEnabled() {
+  return process.env.OWNER_PORTAL_MODE === 'local-preview' && process.env.DISBURSEMENT_MODE === 'simulation' && !!process.env.DISBURSEMENT_DB_PATH;
+}
+function requireEnabled() {
+  if (!disbursementEnabled()) throw new FiatError(503, 'Chức năng đề nghị chi đang chờ: chưa có nhóm 5 người duyệt.');
+}
+export const GROUP_SIZE = 5;
+export const QUORUM = 3;
+const DAY = 86_400_000;
+const STATUS_TEXT: Record<string, string> = {
+  pending: 'Chờ duyệt', approved: 'Đã duyệt, chờ chuyển', reported: 'Người chuyển đã báo chi',
+  rejected: 'Bị từ chối', cancelled: 'Đã hủy', expired: 'Hết hạn',
+};
+const RESERVING = ['pending', 'approved'];
+const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+
+function database() {
+  requireEnabled();
+  const path = resolve(process.env.DISBURSEMENT_DB_PATH!);
+  for (const other of [process.env.OWNER_DB_PATH, process.env.LIVE_DONATIONS_DB_PATH, process.env.FIAT_TEST_DB_PATH])
+    if (other && resolve(other) === path) throw new FiatError(503, 'Sổ đề nghị chi phải là file riêng.');
+  mkdirSync(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path);
+  const allowed = new Set(['disb_members', 'disb_proposals', 'disb_versions', 'disb_votes', 'disb_log']);
+  if (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().some(r => !allowed.has(String(r.name)))) {
+    db.close(); throw new FiatError(503, 'Sổ đề nghị chi phải là file riêng.');
+  }
+  db.exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+    CREATE TABLE IF NOT EXISTS disb_members (
+      fund_id TEXT NOT NULL, user_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('invited','active','declined')),
+      invited_at INTEGER NOT NULL, responded_at INTEGER, PRIMARY KEY(fund_id,user_id));
+    CREATE TABLE IF NOT EXISTS disb_proposals (
+      id TEXT PRIMARY KEY, fund_id TEXT NOT NULL, proposer_id TEXT NOT NULL, version INTEGER NOT NULL,
+      status TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      approved_at INTEGER, reported_at INTEGER, transfer_date TEXT, transfer_ref_hash TEXT UNIQUE, report_note TEXT);
+    CREATE INDEX IF NOT EXISTS disb_proposal_fund ON disb_proposals(fund_id);
+    CREATE TABLE IF NOT EXISTS disb_versions (
+      proposal_id TEXT NOT NULL REFERENCES disb_proposals(id), version INTEGER NOT NULL,
+      recipient_name TEXT NOT NULL, recipient_bank TEXT NOT NULL, recipient_account TEXT NOT NULL,
+      purpose TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount > 0), deadline TEXT NOT NULL,
+      content_hash TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(proposal_id,version));
+    CREATE TABLE IF NOT EXISTS disb_votes (
+      proposal_id TEXT NOT NULL, version INTEGER NOT NULL, voter_id TEXT NOT NULL,
+      decision TEXT NOT NULL CHECK(decision IN ('approve','reject')), note TEXT, created_at INTEGER NOT NULL,
+      PRIMARY KEY(proposal_id,version,voter_id), FOREIGN KEY(proposal_id,version) REFERENCES disb_versions(proposal_id,version));
+    CREATE TABLE IF NOT EXISTS disb_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, proposal_id TEXT, fund_id TEXT NOT NULL, at INTEGER NOT NULL,
+      actor_id TEXT NOT NULL, kind TEXT NOT NULL, version INTEGER);
+    CREATE TRIGGER IF NOT EXISTS disb_log_append_only_u BEFORE UPDATE ON disb_log BEGIN SELECT RAISE(ABORT,'append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS disb_log_append_only_d BEFORE DELETE ON disb_log BEGIN SELECT RAISE(ABORT,'append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS disb_versions_frozen BEFORE UPDATE ON disb_versions BEGIN SELECT RAISE(ABORT,'versions are immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS disb_votes_final BEFORE UPDATE ON disb_votes BEGIN SELECT RAISE(ABORT,'votes are final'); END;`);
+  return db;
+}
+function tx<T>(db: DatabaseSync, work: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  try { const result = work(); db.exec('COMMIT'); return result; } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
+}
+
+// ---- Owners ledger, read-only: accounts and fund ownership are never taken from the client.
+type User = { id: string; username: string; name: string };
+type Fund = { id: string; name: string; ownerId: string };
+function owners<T>(work: (db: DatabaseSync) => T): T {
+  if (!process.env.OWNER_DB_PATH) throw new FiatError(503, 'Chưa cấu hình kho chủ quỹ.');
+  const db = new DatabaseSync(resolve(process.env.OWNER_DB_PATH), { readOnly: true });
+  try { return work(db); } finally { db.close(); }
+}
+function users(ids: string[]): Map<string, User> {
+  if (!ids.length) return new Map();
+  return owners(db => new Map(db.prepare(`SELECT id,username,name FROM owner_users WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids)
+    .map(r => [String(r.id), { id: String(r.id), username: String(r.username), name: String(r.name) }])));
+}
+function fundsById(ids: string[]): Map<string, Fund> {
+  if (!ids.length) return new Map();
+  return owners(db => new Map(db.prepare(`SELECT id,name,owner_id FROM owner_funds WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids)
+    .map(r => [String(r.id), { id: String(r.id), name: String(r.name), ownerId: String(r.owner_id) }])));
+}
+function ownedFunds(userId: string): Fund[] {
+  return owners(db => db.prepare('SELECT id,name,owner_id FROM owner_funds WHERE owner_id=? ORDER BY created_at DESC').all(userId)
+    .map(r => ({ id: String(r.id), name: String(r.name), ownerId: String(r.owner_id) })));
+}
+function ownFund(userId: string, fundId: unknown): Fund {
+  const fund = typeof fundId === 'string' ? fundsById([fundId]).get(fundId) : undefined;
+  if (!fund || fund.ownerId !== userId) throw new FiatError(404, 'Không tìm thấy quỹ của bạn.');
+  return fund;
+}
+
+// ---- Input validation. Messages are written for people who are not technical.
+function text(value: unknown, min: number, max: number, message: string) {
+  if (typeof value !== 'string' || value.trim().length < min || value.trim().length > max || /[\p{Cc}\p{Cf}]/u.test(value)) throw new FiatError(400, message);
+  return value.trim().replace(/\s+/g, ' ');
+}
+const vnDate = (ms: number) => new Date(ms + 7 * 3600_000).toISOString().slice(0, 10);
+const endOfDay = (date: string) => Date.parse(`${date}T23:59:59.999+07:00`);
+function content(input: Record<string, unknown>, now: number) {
+  const recipientName = text(input.recipientName, 2, 120, 'Tên người hoặc đơn vị nhận cần từ 2 đến 120 ký tự.');
+  const recipientBank = text(input.recipientBank, 2, 60, 'Tên ngân hàng nhận cần từ 2 đến 60 ký tự.');
+  const recipientAccount = typeof input.recipientAccount === 'string' ? input.recipientAccount.replace(/[\s.-]/g, '') : '';
+  if (!/^\d{6,20}$/.test(recipientAccount)) throw new FiatError(400, 'Số tài khoản nhận chỉ gồm 6 đến 20 chữ số.');
+  const purpose = text(input.purpose, 10, 1000, 'Mục đích chi cần từ 10 đến 1000 ký tự.');
+  const raw = typeof input.amountVnd === 'number' ? String(input.amountVnd) : typeof input.amountVnd === 'string' ? input.amountVnd.replace(/[.,\s]/g, '') : '';
+  if (!/^[1-9]\d{0,10}$/.test(raw) || Number(raw) > 10_000_000_000) throw new FiatError(400, 'Số tiền là số nguyên VND, lớn hơn 0.');
+  const deadline = typeof input.deadline === 'string' ? input.deadline : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(deadline) || Number.isNaN(endOfDay(deadline)) || vnDate(endOfDay(deadline)) !== deadline) throw new FiatError(400, 'Thời hạn không hợp lệ.');
+  if (deadline < vnDate(now) || endOfDay(deadline) > now + 366 * DAY) throw new FiatError(400, 'Thời hạn phải từ hôm nay đến tối đa một năm tới.');
+  return { recipientName, recipientBank, recipientAccount, purpose, amount: Number(raw), deadline };
+}
+type Content = ReturnType<typeof content>;
+// The hash binds a vote to the exact content the approver saw. A random nonce keeps the
+// low-entropy account number from being guessed from the hash; the hash is never published.
+const contentHash = (fundId: string, version: number, c: Content) =>
+  hash(JSON.stringify([fundId, version, c.recipientName, c.recipientBank, c.recipientAccount, c.purpose, c.amount, c.deadline, randomBytes(16).toString('hex')]));
+
+function log(db: DatabaseSync, fundId: string, proposalId: string | null, actor: string, kind: string, version: number | null, now: number) {
+  db.prepare('INSERT INTO disb_log (proposal_id,fund_id,at,actor_id,kind,version) VALUES (?,?,?,?,?,?)').run(proposalId, fundId, now, actor, kind, version);
+}
+function expire(db: DatabaseSync, now: number) {
+  const rows = db.prepare(`SELECT p.id, p.fund_id, p.version, v.deadline FROM disb_proposals p JOIN disb_versions v ON v.proposal_id=p.id AND v.version=p.version
+    WHERE p.status IN ('pending','approved')`).all();
+  for (const r of rows) if (endOfDay(String(r.deadline)) < now) {
+    db.prepare("UPDATE disb_proposals SET status='expired', updated_at=? WHERE id=? AND status IN ('pending','approved')").run(now, r.id);
+    log(db, String(r.fund_id), String(r.id), 'system', 'expired', Number(r.version), now);
+  }
+}
+function activeMembers(db: DatabaseSync, fundId: string) {
+  return db.prepare("SELECT user_id FROM disb_members WHERE fund_id=? AND status='active'").all(fundId).map(r => String(r.user_id));
+}
+function money(db: DatabaseSync, fundId: string, excludeProposal?: string) {
+  const income = fundIncomeVnd(fundId) ?? 0;
+  const sum = (statuses: string[]) => Number(db.prepare(`SELECT COALESCE(SUM(v.amount),0) n FROM disb_proposals p JOIN disb_versions v ON v.proposal_id=p.id AND v.version=p.version
+      WHERE p.fund_id=? AND p.id<>? AND p.status IN (${statuses.map(() => '?').join(',')})`).get(fundId, excludeProposal ?? '', ...statuses)?.n ?? 0);
+  const committed = sum(RESERVING), reported = sum(['reported']);
+  return { incomeVnd: income, committedVnd: committed, reportedVnd: reported, availableVnd: income - committed - reported };
+}
+function proposal(db: DatabaseSync, id: unknown) {
+  const p = typeof id === 'string' ? db.prepare('SELECT * FROM disb_proposals WHERE id=?').get(id) : undefined;
+  if (!p) throw new FiatError(404, 'Không tìm thấy đề nghị chi.');
+  return p;
+}
+
+// ---- Approver group. The fund owner invites; each person accepts for themself. The owner
+// cannot be an approver of their own fund, so 3 approvals always come from 3 other people.
+export function inviteApprover(userId: string, input: Record<string, unknown>, now = Date.now()) {
+  const fund = ownFund(userId, input.fundId);
+  const username = typeof input.username === 'string' ? input.username.trim().toLowerCase().replace(/^@/, '') : '';
+  const invitee = owners(db => db.prepare('SELECT id FROM owner_users WHERE username=?').get(username));
+  if (!invitee) throw new FiatError(404, 'Không có tài khoản với tên đăng nhập này. Người được mời cần tự đăng ký trước.');
+  const inviteeId = String(invitee.id);
+  if (inviteeId === userId) throw new FiatError(400, 'Chủ quỹ không thể tự duyệt khoản chi của quỹ mình.');
+  const db = database();
+  try {
+    tx(db, () => {
+      const current = db.prepare('SELECT status FROM disb_members WHERE fund_id=? AND user_id=?').get(fund.id, inviteeId);
+      if (current && current.status !== 'declined') throw new FiatError(409, current.status === 'active' ? 'Người này đã ở trong nhóm duyệt.' : 'Người này đã được mời, đang chờ trả lời.');
+      const taken = Number(db.prepare("SELECT COUNT(*) n FROM disb_members WHERE fund_id=? AND status<>'declined'").get(fund.id)?.n);
+      if (taken >= GROUP_SIZE) throw new FiatError(409, `Nhóm duyệt đã đủ ${GROUP_SIZE} người hoặc lời mời.`);
+      db.prepare(`INSERT INTO disb_members VALUES (?,?,'invited',?,NULL) ON CONFLICT(fund_id,user_id) DO UPDATE SET status='invited', invited_at=excluded.invited_at, responded_at=NULL`)
+        .run(fund.id, inviteeId, now);
+      log(db, fund.id, null, userId, 'invited', null, now);
+    });
+    return { ok: true };
+  } finally { db.close(); }
+}
+export function revokeInvitation(userId: string, input: Record<string, unknown>, now = Date.now()) {
+  const fund = ownFund(userId, input.fundId);
+  const db = database();
+  try {
+    tx(db, () => {
+      const changed = db.prepare("DELETE FROM disb_members WHERE fund_id=? AND user_id=? AND status='invited'").run(fund.id, String(input.userId ?? ''));
+      if (Number(changed.changes) !== 1) throw new FiatError(409, 'Chỉ thu hồi được lời mời chưa được trả lời. Thành viên đã nhận lời không thể bị gỡ ở bản này.');
+      log(db, fund.id, null, userId, 'invitation_revoked', null, now);
+    });
+    return { ok: true };
+  } finally { db.close(); }
+}
+export function respondInvitation(userId: string, input: Record<string, unknown>, now = Date.now()) {
+  if (input.accept !== true && input.accept !== false) throw new FiatError(400, 'Vui lòng chọn nhận lời hoặc từ chối.');
+  const fundId = String(input.fundId ?? '');
+  const db = database();
+  try {
+    tx(db, () => {
+      const changed = db.prepare("UPDATE disb_members SET status=?, responded_at=? WHERE fund_id=? AND user_id=? AND status='invited'")
+        .run(input.accept ? 'active' : 'declined', now, fundId, userId);
+      if (Number(changed.changes) !== 1) throw new FiatError(404, 'Không tìm thấy lời mời đang chờ.');
+      log(db, fundId, null, userId, input.accept ? 'joined' : 'declined', null, now);
+    });
+    return { ok: true };
+  } finally { db.close(); }
+}
+
+// ---- Proposals.
+function insertVersion(db: DatabaseSync, id: string, fundId: string, version: number, c: Content, now: number) {
+  db.prepare('INSERT INTO disb_versions VALUES (?,?,?,?,?,?,?,?,?,?)')
+    .run(id, version, c.recipientName, c.recipientBank, c.recipientAccount, c.purpose, c.amount, c.deadline, contentHash(fundId, version, c), now);
+}
+function overLimit(db: DatabaseSync, fundId: string, amount: number, exclude?: string) {
+  const m = money(db, fundId, exclude);
+  if (amount > m.availableVnd) throw new FiatError(409, `Số tiền vượt số còn có thể đề nghị (${new Intl.NumberFormat('vi-VN').format(Math.max(0, m.availableVnd))} ₫). Số này bằng tiền quỹ đã nhận trừ các đề nghị đang chờ, đã duyệt hoặc đã báo chi.`);
+}
+export function createProposal(userId: string, input: Record<string, unknown>, now = Date.now()) {
+  const fund = ownFund(userId, input.fundId);
+  const c = content(input, now);
+  const db = database();
+  try {
+    return tx(db, () => {
+      expire(db, now);
+      if (activeMembers(db, fund.id).length < GROUP_SIZE) throw new FiatError(409, `Cần đủ ${GROUP_SIZE} người đã nhận lời vào nhóm duyệt trước khi lập đề nghị chi.`);
+      overLimit(db, fund.id, c.amount);
+      const id = randomUUID();
+      db.prepare("INSERT INTO disb_proposals (id,fund_id,proposer_id,version,status,created_at,updated_at) VALUES (?,?,?,1,'pending',?,?)").run(id, fund.id, userId, now, now);
+      insertVersion(db, id, fund.id, 1, c, now);
+      log(db, fund.id, id, userId, 'created', 1, now);
+      return { id, version: 1 };
+    });
+  } finally { db.close(); }
+}
+export function editProposal(userId: string, input: Record<string, unknown>, now = Date.now()) {
+  const c = content(input, now);
+  const db = database();
+  try {
+    return tx(db, () => {
+      expire(db, now);
+      const p = proposal(db, input.id);
+      if (p.proposer_id !== userId) throw new FiatError(404, 'Không tìm thấy đề nghị chi.');
+      if (p.status !== 'pending') throw new FiatError(409, 'Chỉ sửa được đề nghị đang chờ duyệt.');
+      overLimit(db, String(p.fund_id), c.amount, String(p.id));
+      const version = Number(p.version) + 1;
+      insertVersion(db, String(p.id), String(p.fund_id), version, c, now);
+      // Votes are keyed by version: every earlier approval stops counting.
+      db.prepare('UPDATE disb_proposals SET version=?, updated_at=? WHERE id=? AND version=?').run(version, now, p.id, p.version);
+      log(db, String(p.fund_id), String(p.id), userId, 'edited', version, now);
+      return { id: String(p.id), version };
+    });
+  } finally { db.close(); }
+}
+export function voteProposal(userId: string, input: Record<string, unknown>, now = Date.now()) {
+  if (input.decision !== 'approve' && input.decision !== 'reject') throw new FiatError(400, 'Vui lòng chọn duyệt hoặc từ chối.');
+  const note = typeof input.note === 'string' ? input.note.trim() : '';
+  if (note.length > 300 || /[\p{Cc}\p{Cf}]/u.test(note)) throw new FiatError(400, 'Ghi chú tối đa 300 ký tự.');
+  if (input.decision === 'reject' && note.length < 5) throw new FiatError(400, 'Khi từ chối, hãy ghi lý do (ít nhất 5 ký tự) để chủ quỹ biết cần sửa gì.');
+  const db = database();
+  try {
+    return tx(db, () => {
+      expire(db, now);
+      const p = proposal(db, input.id);
+      if (!activeMembers(db, String(p.fund_id)).includes(userId)) throw new FiatError(404, 'Không tìm thấy đề nghị chi.');
+      if (p.proposer_id === userId) throw new FiatError(403, 'Người lập đề nghị không thể tự duyệt.');
+      if (p.status !== 'pending') throw new FiatError(409, `Đề nghị này đang ở trạng thái “${STATUS_TEXT[String(p.status)]}”, không thể duyệt nữa.`);
+      const v = db.prepare('SELECT * FROM disb_versions WHERE proposal_id=? AND version=?').get(p.id, p.version)!;
+      if (Number(input.version) !== Number(p.version) || input.contentHash !== v.content_hash)
+        throw new FiatError(409, 'Nội dung đề nghị vừa được sửa. Hãy tải lại trang và đọc kỹ nội dung mới trước khi duyệt.');
+      if (db.prepare('SELECT 1 FROM disb_votes WHERE proposal_id=? AND version=? AND voter_id=?').get(p.id, p.version, userId))
+        throw new FiatError(409, 'Bạn đã bỏ phiếu cho nội dung này.');
+      db.prepare('INSERT INTO disb_votes VALUES (?,?,?,?,?,?)').run(String(p.id), Number(p.version), userId, String(input.decision), note || null, now);
+      log(db, String(p.fund_id), String(p.id), userId, input.decision === 'approve' ? 'approved_vote' : 'rejected_vote', Number(p.version), now);
+      const count = (d: string) => Number(db.prepare('SELECT COUNT(*) n FROM disb_votes WHERE proposal_id=? AND version=? AND decision=?').get(p.id, p.version, d)?.n);
+      let status = 'pending';
+      if (count('approve') >= QUORUM) {
+        overLimit(db, String(p.fund_id), Number(v.amount), String(p.id));
+        status = 'approved';
+        db.prepare("UPDATE disb_proposals SET status='approved', approved_at=?, updated_at=? WHERE id=? AND status='pending'").run(now, now, p.id);
+        log(db, String(p.fund_id), String(p.id), 'system', 'quorum_reached', Number(p.version), now);
+      } else if (count('reject') > GROUP_SIZE - QUORUM) {
+        status = 'rejected';
+        db.prepare("UPDATE disb_proposals SET status='rejected', updated_at=? WHERE id=? AND status='pending'").run(now, p.id);
+        log(db, String(p.fund_id), String(p.id), 'system', 'rejected', Number(p.version), now);
+      }
+      return { ok: true, status, statusText: STATUS_TEXT[status] };
+    });
+  } finally { db.close(); }
+}
+export function cancelProposal(userId: string, input: Record<string, unknown>, now = Date.now()) {
+  const db = database();
+  try {
+    tx(db, () => {
+      expire(db, now);
+      const p = proposal(db, input.id);
+      if (p.proposer_id !== userId) throw new FiatError(404, 'Không tìm thấy đề nghị chi.');
+      const changed = db.prepare("UPDATE disb_proposals SET status='cancelled', updated_at=? WHERE id=? AND status IN ('pending','approved')").run(now, p.id);
+      if (Number(changed.changes) !== 1) throw new FiatError(409, 'Chỉ hủy được đề nghị chưa báo chi.');
+      log(db, String(p.fund_id), String(p.id), userId, 'cancelled', Number(p.version), now);
+    });
+    return { ok: true };
+  } finally { db.close(); }
+}
+// The account holder declares the transfer. This is a self-report, never "bank confirmed".
+export function reportTransfer(userId: string, input: Record<string, unknown>, now = Date.now()) {
+  const ref = typeof input.transferRef === 'string' ? input.transferRef.trim().toUpperCase() : '';
+  if (!/^[A-Z0-9][A-Z0-9._/-]{3,63}$/.test(ref)) throw new FiatError(400, 'Mã giao dịch ngân hàng gồm 4 đến 64 chữ hoặc số, xem trong biên lai của app ngân hàng.');
+  const date = typeof input.transferDate === 'string' ? input.transferDate : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(endOfDay(date)) || date > vnDate(now)) throw new FiatError(400, 'Ngày chuyển không hợp lệ hoặc ở tương lai.');
+  const note = typeof input.note === 'string' ? input.note.trim() : '';
+  if (note.length > 300 || /[\p{Cc}\p{Cf}]/u.test(note)) throw new FiatError(400, 'Ghi chú tối đa 300 ký tự.');
+  const db = database();
+  try {
+    tx(db, () => {
+      expire(db, now);
+      const p = proposal(db, input.id);
+      const fund = fundsById([String(p.fund_id)]).get(String(p.fund_id));
+      if (!fund || fund.ownerId !== userId) throw new FiatError(404, 'Không tìm thấy đề nghị chi.');
+      if (p.status !== 'approved') throw new FiatError(409, 'Chỉ báo đã chuyển cho đề nghị đã đủ 3 người duyệt.');
+      if (date < vnDate(Number(p.approved_at))) throw new FiatError(400, 'Ngày chuyển không thể trước ngày đề nghị đủ duyệt.');
+      const refHash = hash('disbursement-transfer:' + ref);
+      if (db.prepare('SELECT 1 FROM disb_proposals WHERE transfer_ref_hash=?').get(refHash)) throw new FiatError(409, 'Mã giao dịch này đã được dùng cho một đề nghị khác.');
+      const changed = db.prepare("UPDATE disb_proposals SET status='reported', reported_at=?, transfer_date=?, transfer_ref_hash=?, report_note=?, updated_at=? WHERE id=? AND status='approved'")
+        .run(now, date, refHash, note || null, now, p.id);
+      if (Number(changed.changes) !== 1) throw new FiatError(409, 'Đề nghị này đã được báo chi.');
+      log(db, String(p.fund_id), String(p.id), userId, 'reported', Number(p.version), now);
+    });
+    return { ok: true };
+  } finally { db.close(); }
+}
+
+// ---- Read models.
+const iso = (ms: unknown) => (ms == null ? null : new Date(Number(ms)).toISOString());
+const LOG_TEXT: Record<string, string> = {
+  created: 'Lập đề nghị', edited: 'Sửa nội dung (các lượt duyệt cũ không còn hiệu lực)', approved_vote: 'Duyệt', rejected_vote: 'Từ chối',
+  quorum_reached: 'Đủ 3 người duyệt', rejected: 'Bị từ chối (không còn đủ người để duyệt)', cancelled: 'Hủy đề nghị', expired: 'Quá thời hạn',
+  reported: 'Chủ tài khoản báo đã chuyển',
+};
+export function disbursementOverview(userId: string, now = Date.now()) {
+  if (!disbursementEnabled()) return { enabled: false as const };
+  const db = database();
+  try {
+    tx(db, () => expire(db, now));
+    const mine = ownedFunds(userId);
+    const memberships = db.prepare('SELECT fund_id, status FROM disb_members WHERE user_id=?').all(userId);
+    const fundIds = [...new Set([...mine.map(f => f.id), ...memberships.map(m => String(m.fund_id))])];
+    const funds = fundsById(fundIds);
+    const members = fundIds.length ? db.prepare(`SELECT * FROM disb_members WHERE fund_id IN (${fundIds.map(() => '?').join(',')}) AND status<>'declined' ORDER BY invited_at`).all(...fundIds) : [];
+    const activeIn = new Set(memberships.filter(m => m.status === 'active').map(m => String(m.fund_id)));
+    const visible = [...new Set([...mine.map(f => f.id), ...activeIn])];
+    const rows = visible.length ? db.prepare(`SELECT p.*, v.recipient_name, v.recipient_bank, v.recipient_account, v.purpose, v.amount, v.deadline, v.content_hash
+        FROM disb_proposals p JOIN disb_versions v ON v.proposal_id=p.id AND v.version=p.version
+        WHERE p.fund_id IN (${visible.map(() => '?').join(',')}) ORDER BY p.created_at DESC LIMIT 200`).all(...visible) : [];
+    const votes = rows.length ? db.prepare(`SELECT * FROM disb_votes WHERE proposal_id IN (${rows.map(() => '?').join(',')}) ORDER BY created_at`).all(...rows.map(r => r.id)) : [];
+    const history = rows.length ? db.prepare(`SELECT * FROM disb_log WHERE proposal_id IN (${rows.map(() => '?').join(',')}) ORDER BY id`).all(...rows.map(r => r.id)) : [];
+    const people = users([...new Set([...members.map(m => String(m.user_id)), ...votes.map(v => String(v.voter_id)), ...history.map(h => String(h.actor_id)),
+      ...[...funds.values()].map(f => f.ownerId)])]);
+    const person = (id: string) => id === 'system' ? 'Hệ thống' : people.get(id)?.name ?? 'Tài khoản không còn';
+    return {
+      enabled: true as const, simulation: true as const, groupSize: GROUP_SIZE, quorum: QUORUM,
+      myFunds: mine.map(f => {
+        const list = members.filter(m => m.fund_id === f.id);
+        return { fundId: f.id, name: f.name, ...money(db, f.id), incomeKnown: fundIncomeVnd(f.id) !== null,
+          ready: list.filter(m => m.status === 'active').length >= GROUP_SIZE,
+          members: list.map(m => ({ userId: String(m.user_id), username: people.get(String(m.user_id))?.username ?? '?', name: person(String(m.user_id)), status: String(m.status) })) };
+      }),
+      invitations: memberships.filter(m => m.status === 'invited').map(m => {
+        const f = funds.get(String(m.fund_id));
+        return { fundId: String(m.fund_id), fundName: f?.name ?? 'Quỹ', ownerName: f ? person(f.ownerId) : '' };
+      }),
+      approverOf: [...activeIn].map(id => ({ fundId: id, fundName: funds.get(id)?.name ?? 'Quỹ', ownerName: person(funds.get(id)?.ownerId ?? '') })),
+      proposals: rows.map(r => {
+        const own = r.proposer_id === userId, isOwner = funds.get(String(r.fund_id))?.ownerId === userId;
+        const current = votes.filter(v => v.proposal_id === r.id && v.version === r.version);
+        const myVote = current.find(v => v.voter_id === userId);
+        const approver = activeIn.has(String(r.fund_id));
+        return {
+          id: String(r.id), fundId: String(r.fund_id), fundName: funds.get(String(r.fund_id))?.name ?? 'Quỹ', role: isOwner ? 'owner' : 'approver',
+          proposer: person(String(r.proposer_id)), status: String(r.status), statusText: STATUS_TEXT[String(r.status)], version: Number(r.version), contentHash: String(r.content_hash),
+          recipientName: String(r.recipient_name), recipientBank: String(r.recipient_bank), recipientAccount: String(r.recipient_account),
+          purpose: String(r.purpose), amountVnd: String(r.amount), deadline: String(r.deadline),
+          approvals: current.filter(v => v.decision === 'approve').length, rejections: current.filter(v => v.decision === 'reject').length,
+          votes: current.map(v => ({ name: person(String(v.voter_id)), decision: String(v.decision), note: v.note == null ? null : String(v.note), at: iso(v.created_at) })),
+          myVote: myVote ? String(myVote.decision) : null,
+          canVote: approver && !own && r.status === 'pending' && !myVote,
+          canEdit: own && r.status === 'pending', canCancel: own && (r.status === 'pending' || r.status === 'approved'),
+          canReport: isOwner && r.status === 'approved',
+          createdAt: iso(r.created_at), approvedAt: iso(r.approved_at), reportedAt: iso(r.reported_at), transferDate: r.transfer_date == null ? null : String(r.transfer_date),
+          reportNote: r.report_note == null ? null : String(r.report_note),
+          history: history.filter(h => h.proposal_id === r.id).map(h => ({ at: iso(h.at), who: person(String(h.actor_id)), what: LOG_TEXT[String(h.kind)] ?? String(h.kind), version: h.version == null ? null : Number(h.version) })),
+        };
+      }),
+    };
+  } finally { db.close(); }
+}
+// Public: no account number (last 4 only), no voter identities or notes, no content hash, no transfer reference.
+export function publicDisbursements(now = Date.now()) {
+  if (!disbursementEnabled()) return { enabled: false as const };
+  const db = database();
+  try {
+    tx(db, () => expire(db, now));
+    const rows = db.prepare(`SELECT p.id, p.fund_id, p.version, p.status, p.created_at, p.approved_at, p.transfer_date, v.recipient_name, v.recipient_account, v.purpose, v.amount, v.deadline,
+        (SELECT COUNT(*) FROM disb_votes x WHERE x.proposal_id=p.id AND x.version=p.version AND x.decision='approve') approvals
+      FROM disb_proposals p JOIN disb_versions v ON v.proposal_id=p.id AND v.version=p.version ORDER BY p.created_at DESC LIMIT 200`).all();
+    const funds = fundsById([...new Set(rows.map(r => String(r.fund_id)))]);
+    return {
+      enabled: true as const, simulation: true as const, quorum: QUORUM, groupSize: GROUP_SIZE,
+      proposals: rows.map(r => ({ id: String(r.id).slice(0, 8), fundName: funds.get(String(r.fund_id))?.name ?? 'Quỹ', status: String(r.status), statusText: STATUS_TEXT[String(r.status)],
+        version: Number(r.version), recipientName: String(r.recipient_name), accountLastFour: String(r.recipient_account).slice(-4), purpose: String(r.purpose),
+        amountVnd: String(r.amount), deadline: String(r.deadline), approvals: Number(r.approvals), createdAt: iso(r.created_at), approvedAt: iso(r.approved_at),
+        transferDate: r.transfer_date == null ? null : String(r.transfer_date) })),
+    };
+  } finally { db.close(); }
+}
