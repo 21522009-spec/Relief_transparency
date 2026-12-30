@@ -30,6 +30,7 @@ export default function DisbursementsPage() {
   try { data = publicDisbursements(); } catch { /* unavailable: show the pending notice */ }
   return <main className={styles.page}>
     <p className={styles.eyebrow}>GIẢI NGÂN · VND</p><h1>Giải ngân qua ngân hàng</h1>
+    <p>Mỗi khoản chi cần 3 trong 5 người duyệt. <a href="/huong-dan#nguoi-ung-ho" style={{ color: '#c7b8ff' }}>Các từ “Đã đối soát”, “Cần giải trình”, “Đính chính” nghĩa là gì?</a></p>
     {!data.enabled ? <aside className={styles.notice}><strong>Chờ cấu hình người phê duyệt.</strong><br />Chưa có danh sách 5 người phê duyệt. Chức năng tạo đề nghị chi, phê duyệt và ghi nhận chứng từ chưa được mở. Chưa có khoản chi VND nào được xác nhận trên trang này.</aside>
     : <>
       <aside className={styles.notice}><strong>Mô phỏng bằng dữ liệu giả.</strong> Các đề nghị dưới đây không phải khoản chi thật và không được trừ vào quỹ thật. Chưa có khoản chi VND nào được xác nhận.</aside>

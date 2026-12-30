@@ -1,0 +1,6 @@
+.toc { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0 8px; }
+.steps { padding-left: 24px; display: grid; gap: 10px; line-height: 1.6; }
+.steps li::marker { font-weight: 700; color: #c7b8ff; }
+.button { display: inline-block; padding: 0 6px; border: 1px solid #70608f; border-radius: 6px; background: #241b3a; font-weight: 700; }
+.note, .warn { margin: 12px 0; padding: 12px 14px; border-radius: 10px; line-height: 1.6; background: #1d3a30; border-left: 4px solid #4fbf8f; }
+.warn { background: #3d2a10; border-left-color: #e0a23a; }

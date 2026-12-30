@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 export function AppNavigation({ ownerPortal = false }: { ownerPortal?: boolean }) {
   const path = usePathname();
   // The three main areas come first; blockchain evidence and simulation stay available as secondary items.
-  const main = [["/funds", "♡", "Khám phá quỹ"], ["/owners", "◈", "Quản lý quỹ"]];
+  const main = [["/funds", "♡", "Khám phá quỹ"], ["/owners", "◈", "Quản lý quỹ"], ["/huong-dan", "?", "Hướng dẫn"]];
   const items = ownerPortal ? [...main, ["/disbursements", "↗", "Giải ngân VND"], ["/transparency", "▤", "Bằng chứng kỹ thuật"], ["/donate", "◇", "Thử mô phỏng"]]
     : [...main, ["/disbursements", "↗", "Giải ngân VND"], ["/transparency", "▤", "Bằng chứng kỹ thuật"], ["/", "◈", "Tổng quan blockchain"], ["/donate", "◇", "Thử mô phỏng"], ["/admin/payments", "▤", "Đối soát mô phỏng"]];
   const current = (href: string) => href === "/" ? path === "/" : path === href || path.startsWith(href + "/") || (href === "/funds" && path.startsWith("/receipts/"));

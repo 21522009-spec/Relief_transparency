@@ -31,7 +31,7 @@ export default function OwnerPortal() {
     finally { setBusy(false); }
   }
   return <main className={styles.page}>
-    <header><p className={styles.eyebrow}>QUẢN LÝ QUỸ</p><h1>Quản lý quỹ của bạn</h1><p>Tạo quỹ, kiểm tra tiền đến và xử lý các khoản chưa khớp.</p></header>
+    <header><p className={styles.eyebrow}>QUẢN LÝ QUỸ</p><h1>Quản lý quỹ của bạn</h1><p>Tạo quỹ, kiểm tra tiền đến và xử lý các khoản chưa khớp. <a href="/huong-dan#chu-quy" style={{ color: '#c7b8ff' }}>Hướng dẫn cho chủ quỹ</a> · <a href="/huong-dan#nguoi-duyet" style={{ color: '#c7b8ff' }}>cho người duyệt</a></p></header>
     <aside className={styles.notice}>Quỹ mới ở dạng nháp. Chỉ quỹ được xác minh kết nối báo có mới được mở nhận tiền thật. Không nhập mật khẩu, API key hay dữ liệu cá nhân nhạy cảm vào mô tả quỹ.</aside>
     <p role="status" aria-live="polite">{message}</p>
     {!overview ? <section className={styles.card}>

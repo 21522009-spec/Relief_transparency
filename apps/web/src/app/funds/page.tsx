@@ -16,7 +16,7 @@ export default function ExploreFundsPage() {
   return <main className={styles.page}>
     <p className={styles.eyebrow}>KHÁM PHÁ QUỸ</p>
     <h1>Chọn một quỹ để ủng hộ</h1>
-    <p>Ủng hộ bằng ứng dụng ngân hàng, không cần ví hay tài khoản. Mỗi quỹ có trang công khai cho biết đã nhận bao nhiêu và từ lúc nào.</p>
+    <p>Ủng hộ bằng ứng dụng ngân hàng, không cần ví hay tài khoản. Mỗi quỹ có trang công khai cho biết đã nhận bao nhiêu và từ lúc nào. Lần đầu ủng hộ? <Link className={h.link} href="/huong-dan#nguoi-ung-ho">Xem hướng dẫn từng bước</Link>.</p>
     {!data ? <aside className={styles.notice}>Chưa tải được danh sách quỹ. Vui lòng thử lại sau ít phút.</aside>
     : data.funds.length === 0 ? <aside className={styles.notice}>Hiện chưa có quỹ nào được xác minh để nhận tiền. Quỹ chỉ xuất hiện ở đây sau khi tài khoản nhận tiền của chủ quỹ được kiểm tra.</aside>
     : <div className={h.list}>{data.funds.map(f => <article className={h.fundCard} key={f.id}>
