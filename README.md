@@ -103,8 +103,8 @@ flowchart LR
 ### Cài đặt
 
 ```bash
-git clone <địa chỉ repo này>
-cd relief-transparency
+git clone https://github.com/21522009-spec/Relief_transparency.git
+cd Relief_transparency
 pnpm install --frozen-lockfile
 ```
 
