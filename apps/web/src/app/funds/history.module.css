@@ -13,6 +13,7 @@
 .amount { font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 700; }
 .ok { color: #9be3c4; }
 .receipt { max-width: 640px; }
+.anchor { margin: 4px 0 16px; font-size: 15px; color: #b7c4db; }
 .receipt dl { display: grid; grid-template-columns: max-content 1fr; gap: 12px 20px; margin: 0; font-size: 17px; }
 .receipt dt { color: #b7c4db; }
 .receipt dd { margin: 0; overflow-wrap: anywhere; }

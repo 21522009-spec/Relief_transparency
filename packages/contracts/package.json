@@ -6,7 +6,7 @@
     "build": "hardhat compile",
     "compile": "hardhat compile",
     "test": "pnpm test:unit && pnpm test:integration",
-    "test:unit": "hardhat test test/phase-one.ts test/relief-treasury.ts",
+    "test:unit": "hardhat test test/phase-one.ts test/relief-treasury.ts test/relief-anchor.ts",
     "test:integration": "hardhat test test/integration.ts test/real-verifier.integration.ts",
     "test:real": "hardhat test test/real-verifier.integration.ts",
     "typecheck": "hardhat compile --force && tsc --noEmit",

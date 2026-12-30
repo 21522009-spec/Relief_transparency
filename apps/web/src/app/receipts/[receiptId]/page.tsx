@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { FiatError } from '@/lib/fiat-error';
 import { publicReceipt } from '@/lib/live-donations';
+import { receiptAnchor } from '@/lib/anchor-core';
 import styles from '../../owners/portal.module.css';
 import h from '../../funds/history.module.css';
 import { vnd, vnTime } from '../../funds/format';
@@ -32,7 +33,17 @@ export default async function ReceiptPage({ params }: { params: Promise<{ receip
       {r.source === 'owner-reconciled' && <><dt>Tiền đến lúc</dt><dd>{vnTime(r.receivedAt)}</dd></>}
       <dt>Căn cứ</dt><dd>{r.source === 'owner-reconciled' ? 'Ngân hàng báo có qua SePay; chủ quỹ đối soát thủ công vì khoản này không khớp tự động' : 'Ngân hàng báo có qua SePay, khớp yêu cầu ủng hộ của quỹ'}</dd>
     </dl></section>
+    <AnchorLine receiptId={r.receiptId} />
     <aside className={styles.notice}>Đây là phiếu website tạo khi đối soát báo có, <strong>không phải chứng từ hay biên lai của ngân hàng</strong>. Phiếu không chứa tên, số tài khoản hay nội dung chuyển khoản của người gửi.</aside>
     <div className={h.actions}><PrintButton /><Link className={`${h.action} ${h.ghost}`} href={`/funds/${r.fundId}`}>Xem lịch sử thu của quỹ</Link></div>
   </div></main>;
+}
+
+// One small line: when the receipt was written to the public blockchain, with a link to check it there.
+function AnchorLine({ receiptId }: { receiptId: string }) {
+  const a = receiptAnchor(receiptId);
+  if (!a) return null;
+  if (a.status === 'pending') return <p className={h.anchor}>Đang chờ ghi dấu thời gian lên blockchain, thường xong trong khoảng 20 phút.</p>;
+  return <p className={h.anchor}>Đã ghi dấu thời gian lên blockchain lúc {vnTime(a.anchoredAt)}, không thể sửa về sau.
+    {a.explorerUrl && <> <a className={h.link} href={a.explorerUrl} target="_blank" rel="noopener noreferrer">Xem trên Etherscan</a></>}</p>;
 }
