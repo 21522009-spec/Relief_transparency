@@ -7,6 +7,10 @@ Example release name: 2026-12-31-anchor
 Needs, made beforehand by hand (never by this script, never pasted into chat):
     /etc/relief/anchor.key       the signing key from `anchor-job.mjs new-key`, root:relief, no world access
     /etc/relief/anchor-rpc.url   the https RPC URL (Alchemy, Sepolia), root:relief, no world access
+/etc/relief itself stays 750 root:root: the job never reads it. systemd passes the key, the RPC URL and
+the live connections file to it as credentials (drop-in 20-credentials.conf, LoadCredential).
+
+Safe to run again for a later upgrade: existing anchor.env, units and drop-ins are checked, not rewritten.
 
 What it does, in order:
   1. Checks the service (public-draft, no DISBURSEMENT_*), the build (guide present, removed pages absent),
@@ -17,8 +21,8 @@ What it does, in order:
   4. Copies the release; besides .next it also brings apps/web/src and apps/web/scripts, which the
      anchor job runs from (the old installers only copied .next).
   5. Writes /etc/relief/anchor.env if missing (chain id, paths, key file, RPC URL file; no secret values),
-     installs relief-anchor.service and relief-anchor.timer, and gives the web service
-     ANCHOR_DB_PATH through the drop-in 40-anchor.conf. The TIMER IS NOT ENABLED: deploy the contract
+     installs relief-anchor.service, relief-anchor.timer and the credentials drop-in, and gives the
+     web service ANCHOR_DB_PATH through the drop-in 40-anchor.conf. The TIMER IS NOT ENABLED: deploy the contract
      first (see deploy/README.md). Until anchors.sqlite exists the receipt page shows no anchor line.
   6. Switches /srv/relief/current and restarts relief-test.
 On any failure it restores Nginx and the previous release and removes what it added.
@@ -48,6 +52,7 @@ units = {Path('/etc/systemd/system/relief-anchor.service'): here / 'relief-ancho
          Path('/etc/systemd/system/relief-anchor.timer'): here / 'relief-anchor.timer'}
 dropin = Path('/etc/systemd/system/relief-test.service.d/40-anchor.conf')
 dropin_text = f'[Service]\nEnvironment=ANCHOR_DB_PATH={anchor_db}\n'
+creds = Path('/etc/systemd/system/relief-anchor.service.d/20-credentials.conf')
 web = source / 'apps/web'
 
 # 1. Checks
@@ -80,7 +85,27 @@ def value(key):
 live_db, live_conn = value('LIVE_DONATIONS_DB_PATH'), value('LIVE_CONNECTIONS_PATH')
 assert live_db and live_conn, 'LIVE_DONATIONS_DB_PATH / LIVE_CONNECTIONS_PATH not found in the service config'
 assert Path(live_db).resolve() == ledger, f'unexpected ledger path {live_db}'
-assert 'ANCHOR_' not in service_env, 'the web service already has ANCHOR_* settings; inspect before retry'
+dropin_existed = dropin.exists()
+if dropin_existed:
+    assert dropin.read_text() == dropin_text, f'{dropin} has other content; inspect before retry'
+    service_env = re.sub(rf'^Environment=ANCHOR_DB_PATH={re.escape(str(anchor_db))}$', '', service_env, count=1, flags=re.M)
+assert 'ANCHOR_' not in service_env, 'the web service has other ANCHOR_* settings; inspect before retry'
+
+# The live connections file, as a path root can read: the web service may itself receive it as a credential.
+web_cred = '/run/credentials/relief-test.service/'
+if live_conn.startswith(web_cred):
+    m = re.search(rf'^LoadCredential={re.escape(live_conn[len(web_cred):])}:(\S+)$', unit, re.M)
+    assert m, f'cannot find the source of {live_conn} in the web service'
+    conn_src = Path(m.group(1))
+else:
+    conn_src = Path(live_conn)
+assert conn_src.is_file(), f'live connections file {conn_src} missing'
+creds_text = (f'[Service]\nLoadCredential=anchor.key:{key_file}\nLoadCredential=anchor-rpc.url:{rpc_file}\n'
+              f'LoadCredential=live-connections.json:{conn_src}\n')
+creds_existed = creds.exists()
+if creds_existed:
+    sources = set(re.findall(r'^LoadCredential=[^:\s]+:(\S+)$', creds.read_text(), re.M))
+    assert {str(key_file), str(rpc_file), str(conn_src)} <= sources, f'{creds} does not load the key, RPC URL and connections; inspect'
 
 old = config.read_text()
 assert old.count('    ~^GET:/$ 1;') == 1, 'Nginx map not in the expected form'
@@ -95,7 +120,6 @@ removed = [l.strip() for l in stale if l in old]
 existing_units = {dst: dst.exists() for dst in units}
 for dst, src in units.items():
     assert not dst.exists() or dst.read_text() == src.read_text(), f'{dst} exists with other content; inspect before retry'
-assert not dropin.exists(), f'{dropin} already exists; inspect before retry'
 
 # 2. Ledger backup
 def ledger_version():
@@ -147,7 +171,9 @@ def switch(target):
     os.symlink(target, temp); os.replace(temp, current)
 try:
     for dst, src in units.items(): shutil.copy2(src, dst); os.chmod(dst, 0o644)
-    dropin.write_text(dropin_text); os.chmod(dropin, 0o644)
+    if not dropin_existed: dropin.write_text(dropin_text); os.chmod(dropin, 0o644)
+    if not creds_existed:
+        creds.parent.mkdir(exist_ok=True); creds.write_text(creds_text); os.chmod(creds, 0o644)
     run('systemctl', 'daemon-reload')
     config.write_text(new)
     run('nginx', '-t')
@@ -157,7 +183,8 @@ try:
     run('systemctl', 'reload', 'nginx')
 except Exception:
     shutil.copy2(backup, config)
-    dropin.unlink(missing_ok=True)
+    if not dropin_existed: dropin.unlink(missing_ok=True)
+    if not creds_existed: creds.unlink(missing_ok=True)
     for dst, existed in existing_units.items():
         if not existed: dst.unlink(missing_ok=True)
     if env_created: anchor_env.unlink(missing_ok=True)
@@ -169,6 +196,9 @@ except Exception:
     raise
 assert ledger_version() == before_version, 'ledger schema changed unexpectedly; investigate'
 print('Nginx lines removed:', removed or 'none (already absent)')
-print('anchor.env:', 'created' if env_created else 'kept as is')
+print('anchor.env:', 'created' if env_created else 'kept as is', '| credentials drop-in:', 'kept as is' if creds_existed else 'created')
 print('Published anchor release. Previous release:', previous)
-print('Next: deploy ReliefAnchor, add ANCHOR_CONTRACT/ANCHOR_DEPLOY_BLOCK to anchor.env, then enable relief-anchor.timer (deploy/README.md).')
+if 'ANCHOR_CONTRACT=' not in anchor_env.read_text():
+    print('Next: deploy ReliefAnchor, add ANCHOR_CONTRACT/ANCHOR_DEPLOY_BLOCK to anchor.env, then enable relief-anchor.timer (deploy/README.md).')
+else:
+    print('Contract already configured; the timer, if enabled, runs the job from the new release.')

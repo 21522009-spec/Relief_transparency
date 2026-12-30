@@ -9,7 +9,10 @@
 // Environment: ANCHOR_DB_PATH, LIVE_DONATIONS_DB_PATH, LIVE_CONNECTIONS_PATH, ANCHOR_RPC_URL (or ANCHOR_RPC_URL_FILE), ANCHOR_CHAIN_ID,
 // ANCHOR_KEY_FILE, and for run: ANCHOR_CONTRACT, ANCHOR_DEPLOY_BLOCK. Never print the key or the RPC URL
 // (it usually contains an API key).
+// Under systemd, secrets come as credentials (LoadCredential=anchor.key, anchor-rpc.url, live-connections.json):
+// the service user never needs read access to /etc/relief. A credential of that name wins over the path setting.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createPublicClient, createWalletClient, http } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { appendRecords, liveRecords, markConfirmed, markFailed, markSent, nextBatch, openAnchors } from '../src/lib/anchor-core.ts';
@@ -23,18 +26,22 @@ const abi = [
 ];
 
 const env = name => { const v = process.env[name]; if (!v) throw new Error(`missing ${name}`); return v; };
+const credential = (name, setting) => {
+  const dir = process.env.CREDENTIALS_DIRECTORY;
+  return dir && existsSync(join(dir, name)) ? join(dir, name) : env(setting);
+};
 const log = (...parts) => console.log(new Date().toISOString(), ...parts);
 // The RPC URL carries an API key: read it from a root-owned file rather than an environment file when possible.
 let rpcUrlCache = process.env.ANCHOR_RPC_URL || '';
 const rpcUrl = () => {
-  if (!rpcUrlCache && process.env.ANCHOR_RPC_URL_FILE) rpcUrlCache = readFileSync(process.env.ANCHOR_RPC_URL_FILE, 'utf8').trim();
+  if (!rpcUrlCache) rpcUrlCache = readFileSync(credential('anchor-rpc.url', 'ANCHOR_RPC_URL_FILE'), 'utf8').trim();
   if (!/^(https:\/\/\S+|http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/\S*)?)$/.test(rpcUrlCache)) throw new Error('missing ANCHOR_RPC_URL or ANCHOR_RPC_URL_FILE (https, or http on this machine only)');
   return rpcUrlCache;
 };
 
 function clients() {
   const chainId = Number(env('ANCHOR_CHAIN_ID'));
-  const key = readFileSync(env('ANCHOR_KEY_FILE'), 'utf8').trim();
+  const key = readFileSync(credential('anchor.key', 'ANCHOR_KEY_FILE'), 'utf8').trim();
   if (!/^0x[0-9a-f]{64}$/i.test(key)) throw new Error('key file is not a private key');
   const account = privateKeyToAccount(key);
   const chain = { id: chainId, name: `chain-${chainId}`, nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [rpcUrl()] } } };
@@ -57,7 +64,7 @@ async function settle(db, read, batch, receipt) {
 async function run() {
   const db = openAnchors(env('ANCHOR_DB_PATH'));
   try {
-    const added = appendRecords(db, liveRecords(env('LIVE_DONATIONS_DB_PATH'), env('LIVE_CONNECTIONS_PATH')));
+    const added = appendRecords(db, liveRecords(env('LIVE_DONATIONS_DB_PATH'), credential('live-connections.json', 'LIVE_CONNECTIONS_PATH')));
     if (added) log('appended', added, 'new records');
     const { chainId, account, read, write } = clients();
     const contract = env('ANCHOR_CONTRACT').toLowerCase();

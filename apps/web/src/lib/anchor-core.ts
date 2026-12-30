@@ -124,8 +124,11 @@ export function appendRecords(db: DatabaseSync, records: SourceRecord[], now = D
 export function liveRecords(ledgerPath: string, connectionsPath: string): SourceRecord[] {
   if (!existsSync(ledgerPath)) return [];
   const fundOf = new Map<string, string>();
-  if (existsSync(connectionsPath)) {
-    const parsed = JSON.parse(readFileSync(connectionsPath, 'utf8')) as unknown;
+  // Missing file: no fund is connected yet. Unreadable (permissions): stop, instead of silently skipping owner decisions.
+  let text: string | null = null;
+  try { text = readFileSync(connectionsPath, 'utf8'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`cannot read the live connections file (${(error as NodeJS.ErrnoException).code})`); }
+  if (text !== null) {
+    const parsed = JSON.parse(text) as unknown;
     if (Array.isArray(parsed)) for (const c of parsed as Row[]) if (typeof c.id === 'string' && typeof c.fundId === 'string') fundOf.set(c.id, c.fundId);
   }
   const db = new DatabaseSync(ledgerPath, { readOnly: true });

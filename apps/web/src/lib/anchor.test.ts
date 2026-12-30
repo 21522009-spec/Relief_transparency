@@ -132,3 +132,15 @@ function publicReceiptIdOf(records: { kind: string; ref: string; payload: Record
   assert.ok(r, source);
   return r.ref;
 }
+
+test('an unreadable connections file stops the job instead of silently skipping owner decisions', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'anchor-conn-'));
+  try {
+    const ledger = join(dir, 'live.sqlite');
+    const db = new DatabaseSync(ledger);
+    db.exec('CREATE TABLE live_orders(receipt_id, fund_id, received_amount, confirmed_at, status); CREATE TABLE live_events(connection_id, event_id, amount, resolution, resolved_at, resolution_note, receipt_id)');
+    db.close();
+    assert.deepEqual(liveRecords(ledger, join(dir, 'missing.json')), [], 'no connections file yet: nothing connected');
+    assert.throws(() => liveRecords(ledger, dir), /cannot read the live connections file \(EISDIR\)/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

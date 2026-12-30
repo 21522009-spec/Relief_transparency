@@ -92,13 +92,31 @@ Prepared by hand beforehand, never pasted anywhere: `/etc/relief/anchor.key`
 (from `anchor-job.mjs new-key`) and `/etc/relief/anchor-rpc.url` (https RPC
 URL), both `root:relief` mode 640. The wallet needs Sepolia test ETH.
 
-After the install, once: deploy the contract with the compiled
-`packages/contracts/artifacts/contracts/ReliefAnchor.sol/ReliefAnchor.json`
-copied to `/tmp`, as user `relief` with `anchor.env` loaded
-(`node scripts/anchor-job.mjs deploy /tmp/ReliefAnchor.json`), append the
-printed `ANCHOR_CONTRACT=` and `ANCHOR_DEPLOY_BLOCK=` lines to `anchor.env`, run
-`systemctl start relief-anchor.service` once and read its journal, then
-`systemctl enable --now relief-anchor.timer`. The job reads the live ledger
+`/etc/relief` stays `750 root:root`, so user `relief` cannot read anything in
+it. Do not widen it: the installer writes the drop-in
+`relief-anchor.service.d/20-credentials.conf`, and systemd hands the key, the
+RPC URL and the live connections file to the job with `LoadCredential`. The job
+prefers `$CREDENTIALS_DIRECTORY/{anchor.key,anchor-rpc.url,live-connections.json}`
+over the path settings. Running the installer again for an upgrade checks the
+existing `anchor.env`, units and drop-ins and leaves them as they are.
+
+After the first install, once: copy the compiled
+`packages/contracts/artifacts/contracts/ReliefAnchor.sol/ReliefAnchor.json` to
+`/tmp` (mode 644) and deploy it in a transient unit with the same credentials
+(`sudo -u relief` cannot read `anchor.env` or the secrets):
+
+    sudo systemd-run --wait --pipe --collect --uid=relief --gid=relief \
+      --working-directory=/srv/relief/current/apps/web \
+      -p EnvironmentFile=/etc/relief/anchor.env \
+      -p LoadCredential=anchor.key:/etc/relief/anchor.key \
+      -p LoadCredential=anchor-rpc.url:/etc/relief/anchor-rpc.url \
+      /usr/local/bin/node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON \
+      --disable-warning=ExperimentalWarning scripts/anchor-job.mjs deploy /tmp/ReliefAnchor.json
+
+Append the printed `ANCHOR_CONTRACT=` and `ANCHOR_DEPLOY_BLOCK=` lines to
+`anchor.env`, run `systemctl start relief-anchor.service` once and read its
+journal, then `systemctl enable --now relief-anchor.timer`. On Azure this was
+done on 30/12/2026: do not deploy again. The job reads the live ledger
 read-only and writes only `/var/lib/relief/anchors.sqlite`; never delete that
 file, since the contract only accepts the next contiguous batch.
 
