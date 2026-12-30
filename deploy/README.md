@@ -15,6 +15,8 @@ The harness needs nginx, openssl, Node, and free local ports18443/13100.
 - `render-nginx.test.mjs`: generator/regex regression tests; run
   `node --test deploy/render-nginx.test.mjs`.
 - `relief-test.service`: non-root Next production service bound to loopback.
+- `relief-anchor.service` / `relief-anchor.timer`: the background timestamp job,
+  every 10 minutes, as user `relief` with only `/etc/relief/anchor.env`.
 
 ## Required before installation
 
@@ -75,6 +77,30 @@ statement import, corrections and `/huong-dan`. It opens exactly one route,
 `/api/owners/disbursement*`, `/api/owners/voucher`, `/api/owners/statement` and
 `/api/disbursements/vouchers/...` remain blocked by Nginx. The live ledger stays
 at v3; on failure the script switches back to the previous release.
+
+## Product-only build with background blockchain timestamps
+
+`install-anchor-release.py <source> <release>` publishes the build without the
+test/demo screens and with the receipt timestamp line. It removes the Nginx lines
+for `/transparency` and `/blockchain-evidence.json`, adds no route, copies
+`apps/web/src` and `apps/web/scripts` (the anchor job runs from them), writes
+`/etc/relief/anchor.env` (no secret values), installs `relief-anchor.service` and
+`relief-anchor.timer` without enabling the timer, and gives the web service
+`ANCHOR_DB_PATH` through `relief-test.service.d/40-anchor.conf`.
+
+Prepared by hand beforehand, never pasted anywhere: `/etc/relief/anchor.key`
+(from `anchor-job.mjs new-key`) and `/etc/relief/anchor-rpc.url` (https RPC
+URL), both `root:relief` mode 640. The wallet needs Sepolia test ETH.
+
+After the install, once: deploy the contract with the compiled
+`packages/contracts/artifacts/contracts/ReliefAnchor.sol/ReliefAnchor.json`
+copied to `/tmp`, as user `relief` with `anchor.env` loaded
+(`node scripts/anchor-job.mjs deploy /tmp/ReliefAnchor.json`), append the
+printed `ANCHOR_CONTRACT=` and `ANCHOR_DEPLOY_BLOCK=` lines to `anchor.env`, run
+`systemctl start relief-anchor.service` once and read its journal, then
+`systemctl enable --now relief-anchor.timer`. The job reads the live ledger
+read-only and writes only `/var/lib/relief/anchors.sqlite`; never delete that
+file, since the contract only accepts the next contiguous batch.
 
 ## Security and operational notes
 

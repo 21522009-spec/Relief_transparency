@@ -6,7 +6,7 @@
 //   node scripts/anchor-job.mjs run                      append new records and anchor one batch
 //   node scripts/anchor-job.mjs status                   counts, without touching the chain
 //
-// Environment: ANCHOR_DB_PATH, LIVE_DONATIONS_DB_PATH, LIVE_CONNECTIONS_PATH, ANCHOR_RPC_URL, ANCHOR_CHAIN_ID,
+// Environment: ANCHOR_DB_PATH, LIVE_DONATIONS_DB_PATH, LIVE_CONNECTIONS_PATH, ANCHOR_RPC_URL (or ANCHOR_RPC_URL_FILE), ANCHOR_CHAIN_ID,
 // ANCHOR_KEY_FILE, and for run: ANCHOR_CONTRACT, ANCHOR_DEPLOY_BLOCK. Never print the key or the RPC URL
 // (it usually contains an API key).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -24,14 +24,21 @@ const abi = [
 
 const env = name => { const v = process.env[name]; if (!v) throw new Error(`missing ${name}`); return v; };
 const log = (...parts) => console.log(new Date().toISOString(), ...parts);
+// The RPC URL carries an API key: read it from a root-owned file rather than an environment file when possible.
+let rpcUrlCache = process.env.ANCHOR_RPC_URL || '';
+const rpcUrl = () => {
+  if (!rpcUrlCache && process.env.ANCHOR_RPC_URL_FILE) rpcUrlCache = readFileSync(process.env.ANCHOR_RPC_URL_FILE, 'utf8').trim();
+  if (!/^(https:\/\/\S+|http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/\S*)?)$/.test(rpcUrlCache)) throw new Error('missing ANCHOR_RPC_URL or ANCHOR_RPC_URL_FILE (https, or http on this machine only)');
+  return rpcUrlCache;
+};
 
 function clients() {
   const chainId = Number(env('ANCHOR_CHAIN_ID'));
   const key = readFileSync(env('ANCHOR_KEY_FILE'), 'utf8').trim();
   if (!/^0x[0-9a-f]{64}$/i.test(key)) throw new Error('key file is not a private key');
   const account = privateKeyToAccount(key);
-  const chain = { id: chainId, name: `chain-${chainId}`, nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [env('ANCHOR_RPC_URL')] } } };
-  const transport = http(env('ANCHOR_RPC_URL'), { timeout: 30_000, retryCount: 2 });
+  const chain = { id: chainId, name: `chain-${chainId}`, nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [rpcUrl()] } } };
+  const transport = http(rpcUrl(), { timeout: 30_000, retryCount: 2 });
   return { chainId, account, read: createPublicClient({ chain, transport }), write: createWalletClient({ chain, transport, account }) };
 }
 
@@ -126,7 +133,7 @@ const [command, arg] = process.argv.slice(2);
 const jobs = { run: () => run(), status: () => status(), deploy: () => deploy(arg), 'new-key': () => newKey(arg) };
 if (!jobs[command]) { console.error('usage: anchor-job.mjs run | status | deploy <artifact.json> | new-key <key file>'); process.exit(2); }
 // viem errors can quote the RPC URL, which usually carries an API key: never print it.
-const redact = text => { const url = process.env.ANCHOR_RPC_URL; return url ? text.split(url).join('[rpc]') : text; };
+const redact = text => (rpcUrlCache ? text.split(rpcUrlCache).join('[rpc]') : text);
 Promise.resolve().then(jobs[command]).catch(error => {
   const message = error instanceof Error ? (error.shortMessage || error.message) : String(error);
   console.error(new Date().toISOString(), 'anchor job failed:', redact(message).replace(/https?:\/\/\S+/g, '[url]'));

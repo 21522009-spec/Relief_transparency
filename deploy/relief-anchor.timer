@@ -1,0 +1,11 @@
+[Unit]
+Description=Relief Transparency: timestamp new receipts every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+RandomizedDelaySec=60
+Unit=relief-anchor.service
+
+[Install]
+WantedBy=timers.target
