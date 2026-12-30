@@ -1,10 +1,14 @@
 import styles from '../owners/portal.module.css';
 import { publicDisbursements } from '../../lib/disbursement-store';
+import { HashCheck } from './hash-check';
 export const dynamic = 'force-dynamic';
 export const metadata = { title: 'Giải ngân VND · Relief Transparency' };
 
 const money = (v: string) => new Intl.NumberFormat('vi-VN').format(Number(v)) + ' ₫';
 const day = (v: string) => v.split('-').reverse().join('/');
+const time = (v: string | null) => v ? new Date(v).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour12: false }) : '—';
+const kind = (t: string) => t === 'application/pdf' ? 'PDF' : t === 'image/png' ? 'Ảnh PNG' : 'Ảnh JPG';
+const size = (n: number) => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 function Process() {
   return <>
     <section className={styles.card}><h2>Quy trình đã thống nhất</h2><ol>
@@ -36,7 +40,17 @@ export default function DisbursementsPage() {
           <p style={{ margin: 0 }}><strong>{p.fundName}</strong> chi cho <strong>{p.recipientName}</strong> · tài khoản đuôi {p.accountLastFour}</p>
           <p style={{ margin: '6px 0' }}>{p.purpose}</p>
           <small>Mã đề nghị {p.id} · phiên bản {p.version} · thời hạn {day(p.deadline)}{p.transferDate ? ` · người chuyển báo đã chi ngày ${day(p.transferDate)}, chưa có xác nhận độc lập của ngân hàng` : ''}</small>
+          {p.vouchers.length > 0 && <div style={{ marginTop: 12 }}><strong>Chứng từ chi ({p.vouchers.filter(v => !v.withdrawnAt).length})</strong>
+            {p.vouchers.map(v => <div key={v.id} style={{ borderLeft: '3px solid #70608f', padding: '8px 12px', margin: '8px 0' }}>
+              {v.withdrawnAt ? <p style={{ margin: 0 }}>{v.label} · <em>đã được chủ quỹ gỡ khỏi trang công khai lúc {time(v.withdrawnAt)}</em></p> : <>
+                <p style={{ margin: 0 }}><a href={`/api/disbursements/vouchers/${v.id}`} style={{ color: '#c7b8ff' }} target="_blank" rel="noopener">{v.label}</a> · {kind(v.type)} · {size(v.size)} · đăng lúc {time(v.uploadedAt)}</p>
+                <p style={{ margin: '4px 0' }}><small>SHA-256: <code style={{ overflowWrap: 'anywhere' }}>{v.sha256}</code></small></p>
+                <HashCheck expected={v.sha256} label={v.label} />
+              </>}
+            </div>)}
+          </div>}
         </article>)}
+        <p><small>Chứng từ do chủ quỹ tự đăng sau khi đã che thông tin riêng tư. Mã SHA-256 chỉ cho biết file có bị sửa sau khi đăng hay không, không chứng minh chứng từ là thật.</small></p>
       </section>
     </>}
     <Process />

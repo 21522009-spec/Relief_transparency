@@ -4,10 +4,11 @@ import styles from './portal.module.css';
 
 type Member = { userId: string; username: string; name: string; status: string };
 type MyFund = { fundId: string; name: string; incomeVnd: number; committedVnd: number; reportedVnd: number; availableVnd: number; incomeKnown: boolean; ready: boolean; members: Member[] };
+type Voucher = { id: string; label: string; type: string; size: number; sha256: string; uploadedAt: string | null; withdrawnAt: string | null };
 type Vote = { name: string; decision: string; note: string | null; at: string | null };
 type Proposal = { id: string; fundId: string; fundName: string; role: string; proposer: string; status: string; statusText: string; version: number; contentHash: string;
   recipientName: string; recipientBank: string; recipientAccount: string; purpose: string; amountVnd: string; deadline: string; approvals: number; rejections: number;
-  votes: Vote[]; myVote: string | null; canVote: boolean; canEdit: boolean; canCancel: boolean; canReport: boolean; createdAt: string | null; approvedAt: string | null;
+  votes: Vote[]; myVote: string | null; canVote: boolean; canEdit: boolean; canCancel: boolean; canReport: boolean; canAddVoucher: boolean; vouchers: Voucher[]; createdAt: string | null; approvedAt: string | null;
   reportedAt: string | null; transferDate: string | null; reportNote: string | null; history: { at: string | null; who: string; what: string; version: number | null }[] };
 type Data = { enabled: false } | { enabled: true; groupSize: number; quorum: number; myFunds: MyFund[]; invitations: { fundId: string; fundName: string; ownerName: string }[];
   approverOf: { fundId: string; fundName: string; ownerName: string }[]; proposals: Proposal[] };
@@ -67,6 +68,55 @@ function ProposalForm({ fund, initial, onDone, onCancel }: { fund: { fundId: str
       {onCancel && <button type="button" className={styles.secondary} style={{ marginTop: 0 }} onClick={onCancel} disabled={busy}>Hủy</button>}</div>
   </form>;
 }
+const TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', pdf: 'application/pdf' };
+function VoucherUpload({ p, done }: { p: Proposal; done: (m: string) => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [label, setLabel] = useState('Biên lai chuyển khoản');
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(event: FormEvent) {
+    event.preventDefault(); if (!file) return;
+    setBusy(true); setError('');
+    try {
+      const type = TYPES[file.name.split('.').pop()?.toLowerCase() || ''] || file.type;
+      const response = await fetch('/api/owners/voucher', { method: 'POST', body: file, headers: { 'Content-Type': type, 'x-proposal-id': p.id,
+        'x-voucher-label': encodeURIComponent(label), 'x-redaction-confirmed': confirmed ? 'yes' : 'no' } });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || 'Chưa tải lên được. Kiểm tra kết nối rồi thử lại.');
+      done(`Đã đăng chứng từ. Mã SHA-256: ${result.sha256}.${result.metadataRemoved ? ' Thông tin ẩn trong ảnh (như vị trí GPS, loại máy chụp) đã được bỏ.' : ''}`);
+    } catch (x) { setError(x instanceof Error ? x.message : 'Có lỗi.'); } finally { setBusy(false); }
+  }
+  return <form onSubmit={submit} style={{ marginTop: 12 }}>
+    <p style={{ margin: 0, fontWeight: 700 }}>Đăng chứng từ chi (hiện công khai)</p>
+    <p style={{ margin: 0 }}>Trước khi đăng, hãy che bằng công cụ vẽ hoặc cắt ảnh: số tài khoản đầy đủ, số CCCD, số điện thoại, địa chỉ nhà và chữ ký. Ảnh chụp màn hình biên lai trong app ngân hàng là dễ nhất.</p>
+    <label>Tên chứng từ<input value={label} onChange={e => setLabel(e.target.value)} minLength={3} maxLength={120} required /></label>
+    <label>Chọn file (ảnh PNG, JPG hoặc PDF, tối đa 2 MB)<input type="file" accept=".png,.jpg,.jpeg,.pdf,image/png,image/jpeg,application/pdf" required onChange={e => setFile(e.target.files?.[0] ?? null)} /></label>
+    <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontWeight: 400 }}><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
+      <span>Tôi đã kiểm tra và che hết thông tin riêng tư trong file này.</span></label>
+    {error && <p role="alert" style={{ color: '#ffb3c1', margin: 0 }}>{error}</p>}
+    <div style={row}><button disabled={busy || !file || !confirmed}>{busy ? 'Đang tải lên…' : 'Đăng chứng từ'}</button></div>
+  </form>;
+}
+function VoucherList({ p, reload }: { p: Proposal; reload: (m: string) => void }) {
+  const [withdrawing, setWithdrawing] = useState('');
+  const [reason, setReason] = useState('');
+  if (!p.vouchers.length) return null;
+  return <div style={{ marginTop: 10 }}><strong>Chứng từ đã đăng</strong>
+    {p.vouchers.map(v => <div key={v.id} style={{ borderLeft: '3px solid #70608f', padding: '6px 12px', margin: '6px 0' }}>
+      {v.withdrawnAt ? <p style={{ margin: 0 }}>{v.label} · đã gỡ lúc {time(v.withdrawnAt)}</p> : <>
+        <p style={{ margin: 0 }}><a href={`/api/disbursements/vouchers/${v.id}`} target="_blank" rel="noopener" style={{ color: '#c7b8ff' }}>{v.label}</a> · {time(v.uploadedAt)}</p>
+        <p style={{ margin: 0 }}><small>SHA-256: <code style={{ overflowWrap: 'anywhere' }}>{v.sha256}</code></small></p>
+        {p.canAddVoucher && (withdrawing === v.id
+          ? <Action label="Gỡ khỏi trang công khai" success="Đã gỡ chứng từ. Lịch sử vẫn ghi lại việc gỡ." secondary done={m => { setWithdrawing(''); setReason(''); reload(m); }}
+              run={() => send('withdraw-voucher', { voucherId: v.id, reason })} disabled={reason.trim().length < 5}>
+              <label>Lý do gỡ (chỉ bạn và nhóm duyệt thấy)<input value={reason} onChange={e => setReason(e.target.value)} maxLength={300} placeholder="Ví dụ: quên che số điện thoại" /></label>
+            </Action>
+          : <button className={styles.secondary} style={{ marginTop: 6, padding: '6px 12px' }} onClick={() => setWithdrawing(v.id)}>Gỡ chứng từ này</button>)}
+      </>}
+    </div>)}
+  </div>;
+}
 function ProposalCard({ p, fund, reload }: { p: Proposal; fund?: MyFund; reload: (m: string) => void }) {
   const [open, setOpen] = useState<'' | 'approve' | 'reject' | 'edit' | 'cancel' | 'report'>('');
   const [note, setNote] = useState('');
@@ -81,6 +131,8 @@ function ProposalCard({ p, fund, reload }: { p: Proposal; fund?: MyFund; reload:
     <p style={{ margin: 0 }}><small>Thời hạn {day(p.deadline)} · lập bởi {p.proposer} lúc {time(p.createdAt)}</small></p>
     {p.status === 'reported' && <p style={ok}>Chủ tài khoản báo đã chuyển ngày {day(p.transferDate!)}{p.reportNote ? ` · ${p.reportNote}` : ''}. Đây là lời khai của người chuyển, chưa được ngân hàng xác nhận độc lập.</p>}
     {p.votes.length > 0 && <ul style={{ margin: '8px 0', paddingLeft: 20 }}>{p.votes.map((v, i) => <li key={i}>{v.name}: {v.decision === 'approve' ? 'Duyệt' : 'Từ chối'}{v.note ? ` · “${v.note}”` : ''} <small>({time(v.at)})</small></li>)}</ul>}
+    <VoucherList p={p} reload={reload} />
+    {p.canAddVoucher && open === '' && <VoucherUpload p={p} done={reload} />}
     {p.myVote && <p style={{ margin: 0 }}><small>Bạn đã {p.myVote === 'approve' ? 'duyệt' : 'từ chối'} nội dung này.</small></p>}
 
     {open === 'approve' || open === 'reject' ? <Action label={open === 'approve' ? 'Xác nhận duyệt' : 'Xác nhận từ chối'} done={close} success={open === 'approve' ? 'Đã ghi phiếu duyệt của bạn.' : 'Đã ghi phiếu từ chối của bạn.'} disabled={open === 'reject' && note.trim().length < 5}

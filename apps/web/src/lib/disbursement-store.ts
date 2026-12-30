@@ -1,9 +1,10 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { FiatError } from './fiat-error';
 import { fundIncomeVnd } from './live-donations';
+import { cleanVoucher, VOUCHER_EXT, type VoucherType } from './voucher-file';
 
 // Disbursement proposals with a 3-of-5 approval rule. SIMULATION ONLY for now (Duy's decision,
 // 04/12/2026): there is no real group of 5 approvers yet. The feature is hard-disabled in
@@ -28,6 +29,7 @@ const STATUS_TEXT: Record<string, string> = {
 };
 const RESERVING = ['pending', 'approved'];
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+const hash256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
 function database() {
   requireEnabled();
@@ -36,7 +38,7 @@ function database() {
     if (other && resolve(other) === path) throw new FiatError(503, 'Sổ đề nghị chi phải là file riêng.');
   mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
-  const allowed = new Set(['disb_members', 'disb_proposals', 'disb_versions', 'disb_votes', 'disb_log']);
+  const allowed = new Set(['disb_members', 'disb_proposals', 'disb_versions', 'disb_votes', 'disb_log', 'disb_vouchers']);
   if (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().some(r => !allowed.has(String(r.name)))) {
     db.close(); throw new FiatError(503, 'Sổ đề nghị chi phải là file riêng.');
   }
@@ -61,6 +63,15 @@ function database() {
     CREATE TABLE IF NOT EXISTS disb_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT, proposal_id TEXT, fund_id TEXT NOT NULL, at INTEGER NOT NULL,
       actor_id TEXT NOT NULL, kind TEXT NOT NULL, version INTEGER);
+    CREATE TABLE IF NOT EXISTS disb_vouchers (
+      id TEXT PRIMARY KEY, proposal_id TEXT NOT NULL REFERENCES disb_proposals(id), label TEXT NOT NULL,
+      type TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, uploaded_at INTEGER NOT NULL, uploader_id TEXT NOT NULL,
+      withdrawn_at INTEGER, withdraw_reason TEXT);
+    CREATE INDEX IF NOT EXISTS disb_voucher_proposal ON disb_vouchers(proposal_id);
+    CREATE TRIGGER IF NOT EXISTS disb_vouchers_fixed BEFORE UPDATE ON disb_vouchers
+      WHEN NEW.id<>OLD.id OR NEW.proposal_id<>OLD.proposal_id OR NEW.sha256<>OLD.sha256 OR NEW.size<>OLD.size OR NEW.type<>OLD.type OR OLD.withdrawn_at IS NOT NULL
+      BEGIN SELECT RAISE(ABORT,'vouchers are fixed; only one withdrawal is recorded'); END;
+    CREATE TRIGGER IF NOT EXISTS disb_vouchers_kept BEFORE DELETE ON disb_vouchers BEGIN SELECT RAISE(ABORT,'vouchers are kept'); END;
     CREATE TRIGGER IF NOT EXISTS disb_log_append_only_u BEFORE UPDATE ON disb_log BEGIN SELECT RAISE(ABORT,'append-only'); END;
     CREATE TRIGGER IF NOT EXISTS disb_log_append_only_d BEFORE DELETE ON disb_log BEGIN SELECT RAISE(ABORT,'append-only'); END;
     CREATE TRIGGER IF NOT EXISTS disb_versions_frozen BEFORE UPDATE ON disb_versions BEGIN SELECT RAISE(ABORT,'versions are immutable'); END;
@@ -326,12 +337,88 @@ export function reportTransfer(userId: string, input: Record<string, unknown>, n
   } finally { db.close(); }
 }
 
+// ---- Vouchers: redacted evidence of a reported transfer. Stored outside the database and the
+// source tree; the SHA-256 is of the exact bytes served. A hash proves the file was not changed
+// after publication, never that the document itself is genuine.
+export const VOUCHERS_PER_PROPOSAL = 5;
+const voucherDir = () => resolve(process.env.VOUCHER_DIR || join(dirname(resolve(process.env.DISBURSEMENT_DB_PATH!)), 'vouchers'));
+const voucherPath = (id: string, type: string) => join(voucherDir(), `${id}.${VOUCHER_EXT[type as VoucherType]}`);
+const voucherId = /^CT[0-9A-F]{16}$/;
+export function addVoucher(userId: string, input: { proposalId: unknown; label: unknown; type: unknown; redactionConfirmed: unknown; bytes: Buffer }, now = Date.now()) {
+  if (input.redactionConfirmed !== true) throw new FiatError(400, 'Hãy xác nhận bạn đã che thông tin riêng tư trước khi đăng.');
+  const label = text(input.label, 3, 120, 'Tên chứng từ cần từ 3 đến 120 ký tự, ví dụ: Biên lai chuyển khoản.');
+  const db = database();
+  try {
+    const p = proposal(db, input.proposalId);
+    const fund = fundsById([String(p.fund_id)]).get(String(p.fund_id));
+    if (!fund || fund.ownerId !== userId) throw new FiatError(404, 'Không tìm thấy đề nghị chi.');
+    if (p.status !== 'reported') throw new FiatError(409, 'Chỉ đăng chứng từ sau khi đề nghị đủ 3 người duyệt và bạn đã báo đã chuyển.');
+    const clean = cleanVoucher(input.bytes, input.type);
+    const sha256 = hash256(clean.bytes);
+    const id = 'CT' + randomBytes(8).toString('hex').toUpperCase();
+    mkdirSync(voucherDir(), { recursive: true, mode: 0o750 });
+    const path = voucherPath(id, clean.type), temp = path + '.part';
+    tx(db, () => {
+      const active = db.prepare('SELECT sha256 FROM disb_vouchers WHERE proposal_id=? AND withdrawn_at IS NULL').all(p.id).map(r => String(r.sha256));
+      if (active.includes(sha256)) throw new FiatError(409, 'File này đã được đăng cho đề nghị này.');
+      if (active.length >= VOUCHERS_PER_PROPOSAL) throw new FiatError(409, `Mỗi đề nghị đăng tối đa ${VOUCHERS_PER_PROPOSAL} chứng từ.`);
+      writeFileSync(temp, clean.bytes, { mode: 0o640, flag: 'wx' });
+      try {
+        renameSync(temp, path);
+        db.prepare('INSERT INTO disb_vouchers (id,proposal_id,label,type,size,sha256,uploaded_at,uploader_id) VALUES (?,?,?,?,?,?,?,?)')
+          .run(id, String(p.id), label, clean.type, clean.bytes.length, sha256, now, userId);
+        log(db, String(p.fund_id), String(p.id), userId, 'voucher_added', Number(p.version), now);
+      } catch (error) { rmSync(temp, { force: true }); rmSync(path, { force: true }); throw error; }
+    });
+    return { id, sha256, size: clean.bytes.length, type: clean.type, metadataRemoved: clean.removedBytes > 0 };
+  } finally { db.close(); }
+}
+// Taking a file down (for example personal data was missed) removes the bytes; the record,
+// its hash and the time stay in the history.
+export function withdrawVoucher(userId: string, input: Record<string, unknown>, now = Date.now()) {
+  const reason = text(input.reason, 5, 300, 'Hãy ghi lý do gỡ, từ 5 đến 300 ký tự.');
+  const db = database();
+  try {
+    const v = typeof input.voucherId === 'string' && voucherId.test(input.voucherId) ? db.prepare('SELECT * FROM disb_vouchers WHERE id=?').get(input.voucherId) : undefined;
+    if (!v) throw new FiatError(404, 'Không tìm thấy chứng từ.');
+    const p = proposal(db, v.proposal_id);
+    const fund = fundsById([String(p.fund_id)]).get(String(p.fund_id));
+    if (!fund || fund.ownerId !== userId) throw new FiatError(404, 'Không tìm thấy chứng từ.');
+    tx(db, () => {
+      const changed = db.prepare('UPDATE disb_vouchers SET withdrawn_at=?, withdraw_reason=? WHERE id=? AND withdrawn_at IS NULL').run(now, reason, v.id);
+      if (Number(changed.changes) !== 1) throw new FiatError(409, 'Chứng từ này đã được gỡ.');
+      log(db, String(p.fund_id), String(p.id), userId, 'voucher_withdrawn', Number(p.version), now);
+    });
+    rmSync(voucherPath(String(v.id), String(v.type)), { force: true });
+    return { ok: true };
+  } finally { db.close(); }
+}
+// Public file: re-hashes the bytes on every read and refuses to serve a file that changed on disk.
+export function readVoucher(id: unknown) {
+  if (!disbursementEnabled() || typeof id !== 'string' || !voucherId.test(id)) throw new FiatError(404, 'Không tìm thấy chứng từ.');
+  const db = database();
+  try {
+    const v = db.prepare('SELECT id,type,sha256 FROM disb_vouchers WHERE id=? AND withdrawn_at IS NULL').get(id);
+    const path = v && voucherPath(String(v.id), String(v.type));
+    if (!v || !path || !existsSync(path)) throw new FiatError(404, 'Không tìm thấy chứng từ.');
+    const bytes = readFileSync(path);
+    if (hash256(bytes) !== v.sha256) throw new FiatError(410, 'File chứng từ không còn khớp với mã SHA-256 đã công bố.');
+    return { id: String(v.id), type: String(v.type) as VoucherType, sha256: String(v.sha256), bytes };
+  } finally { db.close(); }
+}
+function vouchersOf(db: DatabaseSync, ids: string[]) {
+  if (!ids.length) return [];
+  return db.prepare(`SELECT id,proposal_id,label,type,size,sha256,uploaded_at,withdrawn_at FROM disb_vouchers WHERE proposal_id IN (${ids.map(() => '?').join(',')}) ORDER BY uploaded_at`).all(...ids)
+    .map(v => ({ proposalId: String(v.proposal_id), id: String(v.id), label: String(v.label), type: String(v.type), size: Number(v.size), sha256: String(v.sha256),
+      uploadedAt: iso(v.uploaded_at), withdrawnAt: iso(v.withdrawn_at) }));
+}
+
 // ---- Read models.
 const iso = (ms: unknown) => (ms == null ? null : new Date(Number(ms)).toISOString());
 const LOG_TEXT: Record<string, string> = {
   created: 'Lập đề nghị', edited: 'Sửa nội dung (các lượt duyệt cũ không còn hiệu lực)', approved_vote: 'Duyệt', rejected_vote: 'Từ chối',
   quorum_reached: 'Đủ 3 người duyệt', rejected: 'Bị từ chối (không còn đủ người để duyệt)', cancelled: 'Hủy đề nghị', expired: 'Quá thời hạn',
-  reported: 'Chủ tài khoản báo đã chuyển',
+  reported: 'Chủ tài khoản báo đã chuyển', voucher_added: 'Đăng chứng từ', voucher_withdrawn: 'Gỡ chứng từ khỏi trang công khai',
 };
 export function disbursementOverview(userId: string, now = Date.now()) {
   if (!disbursementEnabled()) return { enabled: false as const };
@@ -350,6 +437,7 @@ export function disbursementOverview(userId: string, now = Date.now()) {
         WHERE p.fund_id IN (${visible.map(() => '?').join(',')}) ORDER BY p.created_at DESC LIMIT 200`).all(...visible) : [];
     const votes = rows.length ? db.prepare(`SELECT * FROM disb_votes WHERE proposal_id IN (${rows.map(() => '?').join(',')}) ORDER BY created_at`).all(...rows.map(r => r.id)) : [];
     const history = rows.length ? db.prepare(`SELECT * FROM disb_log WHERE proposal_id IN (${rows.map(() => '?').join(',')}) ORDER BY id`).all(...rows.map(r => r.id)) : [];
+    const vouchers = vouchersOf(db, rows.map(r => String(r.id)));
     const people = users([...new Set([...members.map(m => String(m.user_id)), ...votes.map(v => String(v.voter_id)), ...history.map(h => String(h.actor_id)),
       ...[...funds.values()].map(f => f.ownerId)])]);
     const person = (id: string) => id === 'system' ? 'Hệ thống' : people.get(id)?.name ?? 'Tài khoản không còn';
@@ -381,7 +469,8 @@ export function disbursementOverview(userId: string, now = Date.now()) {
           myVote: myVote ? String(myVote.decision) : null,
           canVote: approver && !own && r.status === 'pending' && !myVote,
           canEdit: own && r.status === 'pending', canCancel: own && (r.status === 'pending' || r.status === 'approved'),
-          canReport: isOwner && r.status === 'approved',
+          canReport: isOwner && r.status === 'approved', canAddVoucher: isOwner && r.status === 'reported',
+          vouchers: vouchers.filter(v => v.proposalId === r.id).map(v => ({ id: v.id, label: v.label, type: v.type, size: v.size, sha256: v.sha256, uploadedAt: v.uploadedAt, withdrawnAt: v.withdrawnAt })),
           createdAt: iso(r.created_at), approvedAt: iso(r.approved_at), reportedAt: iso(r.reported_at), transferDate: r.transfer_date == null ? null : String(r.transfer_date),
           reportNote: r.report_note == null ? null : String(r.report_note),
           history: history.filter(h => h.proposal_id === r.id).map(h => ({ at: iso(h.at), who: person(String(h.actor_id)), what: LOG_TEXT[String(h.kind)] ?? String(h.kind), version: h.version == null ? null : Number(h.version) })),
@@ -400,12 +489,14 @@ export function publicDisbursements(now = Date.now()) {
         (SELECT COUNT(*) FROM disb_votes x WHERE x.proposal_id=p.id AND x.version=p.version AND x.decision='approve') approvals
       FROM disb_proposals p JOIN disb_versions v ON v.proposal_id=p.id AND v.version=p.version ORDER BY p.created_at DESC LIMIT 200`).all();
     const funds = fundsById([...new Set(rows.map(r => String(r.fund_id)))]);
+    const vouchers = vouchersOf(db, rows.map(r => String(r.id)));
     return {
       enabled: true as const, simulation: true as const, quorum: QUORUM, groupSize: GROUP_SIZE,
       proposals: rows.map(r => ({ id: String(r.id).slice(0, 8), fundName: funds.get(String(r.fund_id))?.name ?? 'Quỹ', status: String(r.status), statusText: STATUS_TEXT[String(r.status)],
         version: Number(r.version), recipientName: String(r.recipient_name), accountLastFour: String(r.recipient_account).slice(-4), purpose: String(r.purpose),
         amountVnd: String(r.amount), deadline: String(r.deadline), approvals: Number(r.approvals), createdAt: iso(r.created_at), approvedAt: iso(r.approved_at),
-        transferDate: r.transfer_date == null ? null : String(r.transfer_date) })),
+        transferDate: r.transfer_date == null ? null : String(r.transfer_date),
+        vouchers: vouchers.filter(v => v.proposalId === r.id).map(v => ({ id: v.id, label: v.label, type: v.type, size: v.size, sha256: v.sha256, uploadedAt: v.uploadedAt, withdrawnAt: v.withdrawnAt })) })),
     };
   } finally { db.close(); }
 }

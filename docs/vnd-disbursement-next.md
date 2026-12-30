@@ -16,7 +16,16 @@ Trên Azure, trang `/disbursements` vẫn chỉ giải thích trạng thái ch�
 - Chủ quỹ báo đã chuyển bằng mã giao dịch (chỉ lưu hash, chống dùng hai lần) và ngày chuyển. Nhãn là “Người chuyển đã báo chi”, không phải ngân hàng xác nhận.
 - Nhật ký chỉ ghi thêm, phiếu và phiên bản không sửa được (trigger SQLite).
 - Trang công khai không có số tài khoản đầy đủ, tên người duyệt, ghi chú, hash hay mã giao dịch. Trang quỹ vẫn ghi “Chưa đủ dữ liệu đối soát chi” và không trừ khoản mô phỏng.
-- Chưa làm: bước B (chứng từ đã che kèm SHA-256), bước C (khớp tiền ra với đề nghị, “Cần giải trình”), đổi thành viên nhóm, xác minh danh tính 5 người duyệt.
+
+**Cập nhật 30/12/2026, bước B, chỉ mô phỏng: chứng từ chi kèm SHA-256** (`apps/web/src/lib/voucher-file.ts`, phần voucher trong `disbursement-store.ts`, route `/api/disbursements/vouchers/<CT…>`, test `voucher.test.ts`).
+- Chỉ chủ quỹ đăng được, và chỉ sau khi đề nghị đủ 3/5 và đã báo chi. Phải đánh dấu ô xác nhận đã che thông tin riêng tư. Mỗi đề nghị tối đa 5 file, mỗi file tối đa 2 MB.
+- Loại file xác định theo nội dung, chỉ nhận PNG, JPEG và PDF; SVG, HTML và file khai sai loại bị từ chối.
+- Ảnh được ghi lại không kèm thông tin ẩn (EXIF/GPS, XMP, chú thích, chunk văn bản PNG). Mã SHA-256 là của đúng file sau khi làm sạch và đúng file được phục vụ.
+- PDF có mã chạy, file đính kèm hoặc tên bị mã hóa `#xx` bị từ chối, kể cả khi nằm trong stream nén (giải nén có giới hạn 16 MB). PDF luôn được tải về chứ không mở trong trang. Mọi file đều phục vụ với CSP `sandbox` và `nosniff`.
+- File lưu ở `VOUCHER_DIR` (mặc định thư mục `vouchers` cạnh sổ đề nghị chi), ngoài mã nguồn. Mỗi lần đọc đều băm lại; file bị sửa trên đĩa thì trả 410 thay vì phục vụ dưới mã đã công bố. Khi triển khai thật cần sao lưu thư mục này cùng sổ.
+- Gỡ chứng từ (ví dụ quên che số điện thoại): file bị xóa, bản ghi, mã SHA-256 và thời điểm gỡ vẫn giữ. Lý do gỡ không công khai. Bản ghi chứng từ không xóa hay sửa được (trigger).
+- Trang công khai hiện tên, loại, dung lượng, thời điểm và SHA-256 đầy đủ, kèm ô “Kiểm tra file” tính hash ngay trong trình duyệt. Trang ghi rõ hash chỉ cho biết file có bị sửa sau khi đăng, không chứng minh chứng từ là thật.
+- Chưa làm: bước C (khớp tiền ra với đề nghị, “Cần giải trình”), đổi thành viên nhóm, xác minh danh tính 5 người duyệt.
 
 ## Điều kiện trước khi mở
 

@@ -2,9 +2,30 @@ import { FiatError } from './fiat-error';
 import { guardLocal, readBody } from './fiat-security';
 import { createOwnerFund, limitOwnerAttempts, loginOwner, logoutOwner, ownerEnabled, ownerOverview, registerOwner, sessionOwner } from './owner-store';
 import { ownerReconciliation, resolveLiveEvent } from './live-donations';
-import { cancelProposal, createProposal, disbursementOverview, editProposal, inviteApprover, reportTransfer, respondInvitation, revokeInvitation, voteProposal } from './disbursement-store';
+import { addVoucher, cancelProposal, disbursementEnabled, createProposal, disbursementOverview, editProposal, inviteApprover, reportTransfer, respondInvitation, revokeInvitation, voteProposal, withdrawVoucher } from './disbursement-store';
+import { VOUCHER_MAX_BYTES } from './voucher-file';
 
-const DISBURSEMENT_OPS = { invite: inviteApprover, revoke: revokeInvitation, respond: respondInvitation, create: createProposal, edit: editProposal, vote: voteProposal, cancel: cancelProposal, report: reportTransfer } as const;
+const DISBURSEMENT_OPS = { invite: inviteApprover, revoke: revokeInvitation, respond: respondInvitation, create: createProposal, edit: editProposal, vote: voteProposal, cancel: cancelProposal, report: reportTransfer, 'withdraw-voucher': withdrawVoucher } as const;
+// Raw file upload (not JSON): the body is the file itself, limited while it streams in.
+async function readFile(request: Request) {
+  const declared = request.headers.get('content-length');
+  if (declared && (!/^\d+$/.test(declared) || Number(declared) > VOUCHER_MAX_BYTES)) throw new FiatError(413, 'File lớn hơn 2 MB. Hãy chụp lại với độ phân giải thấp hơn hoặc cắt bớt phần thừa.');
+  const reader = request.body?.getReader();
+  if (!reader) throw new FiatError(400, 'Chưa chọn file.');
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    size += chunk.value.byteLength;
+    if (size > VOUCHER_MAX_BYTES) { await reader.cancel(); throw new FiatError(413, 'File lớn hơn 2 MB. Hãy chụp lại với độ phân giải thấp hơn hoặc cắt bớt phần thừa.'); }
+    chunks.push(chunk.value);
+  }
+  return Buffer.concat(chunks);
+}
+function header(request: Request, name: string) {
+  try { return decodeURIComponent(request.headers.get(name) || ''); } catch { throw new FiatError(400, 'Thông tin chứng từ không hợp lệ.'); }
+}
 
 function cookieName() { return process.env.OWNER_PORTAL_MODE === 'public-draft' ? '__Secure-relief_owner' : 'relief_owner_preview'; }
 export function guardOwner(request: Request) {
@@ -44,6 +65,13 @@ export async function ownerApi(request: Request, action: string) {
       const op = typeof body.op === 'string' && Object.hasOwn(DISBURSEMENT_OPS, body.op) ? DISBURSEMENT_OPS[body.op as keyof typeof DISBURSEMENT_OPS] : null;
       if (!op) throw new FiatError(400, 'Thao tác không hợp lệ.');
       result = op(owner, body);
+    }
+    else if (action === 'voucher' && request.method === 'POST') {
+      const owner = sessionOwner(token(request));
+      if (!disbursementEnabled()) throw new FiatError(503, 'Chức năng đề nghị chi đang chờ: chưa có nhóm 5 người duyệt.');
+      result = addVoucher(owner, { proposalId: header(request, 'x-proposal-id'), label: header(request, 'x-voucher-label'),
+        type: (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase(), redactionConfirmed: request.headers.get('x-redaction-confirmed') === 'yes',
+        bytes: await readFile(request) });
     }
     else if (action === 'logout' && request.method === 'POST') {
       logoutOwner(token(request));
