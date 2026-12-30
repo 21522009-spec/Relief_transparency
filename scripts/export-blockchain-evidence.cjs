@@ -5,7 +5,7 @@ const contracts=path.resolve(__dirname,'..','packages','contracts')
 const ethers=require(path.join(contracts,'node_modules','ethers'))
 const artifacts=path.join(contracts,'artifacts','contracts')
 const fixtures=path.resolve(contracts,'..','circuits','test-vectors')
-const file=path.resolve(__dirname,'../apps/web/public/blockchain-evidence.json')
+const file=path.join(contracts,'evidence','blockchain-evidence.json')
 const read=(p)=>JSON.parse(fs.readFileSync(p,'utf8'))
 const defs={Groth16Verifier:'GeneratedReliefVerifier.sol',ReliefVerifierAdapter:'ReliefVerifierAdapter.sol',MockVND:'MockVND.sol',ReliefTreasury:'ReliefTreasury.sol'}
 const artifact=n=>read(path.join(artifacts,defs[n],n+'.json'))
