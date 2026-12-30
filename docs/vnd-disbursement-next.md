@@ -1,0 +1,22 @@
+# Giải ngân VND — quyết định ngày 04/12/2026
+
+## Phạm vi được Duy chọn
+
+Duy tự chuyển qua app ngân hàng sau khi đủ phê duyệt; web lưu và công khai chứng từ đã che thông tin riêng tư. Không tự động chuyển tiền ra ngân hàng, không có MoMo payout API. Duy chưa có 5 người phê duyệt và yêu cầu tạm để chức năng chờ cấu hình.
+
+Trang `/disbursements` hiện chỉ giải thích trạng thái chờ và quy trình. **Chưa triển khai backend đề nghị chi, phê duyệt hoặc lưu file chứng từ.** Không được coi trang này là luồng giải ngân hoàn chỉnh hoặc bật chức năng chỉ bằng đổi một biến môi trường.
+
+## Điều kiện trước khi mở
+
+- Có 5 tài khoản của 5 người phê duyệt đã xác minh, chính sách 3/5 gắn với đúng quỹ; chưa tự tạo tài khoản, chưa duyệt thay người dùng.
+- Khóa nội dung đề nghị sau lượt duyệt đầu: quỹ, số tiền nguyên VND, người nhận, mục đích, thời hạn. Đổi nội dung phải tạo phiên bản mới và xóa hiệu lực duyệt cũ.
+- Mỗi tài khoản duyệt một lần, không tin ownerId/role từ trình duyệt; xác thực phiên, CSRF, giới hạn yêu cầu và chống ghi đồng thời. Phân biệt phê duyệt tài khoản web với chữ ký multi-sig on-chain.
+- Ràng buộc số tiền đã nhận được đối soát và khoản đang dành cho đề nghị khác; không cộng tiền mô phỏng/rVND vào số dư VND. Không gọi sổ web là số dư ngân hàng đầy đủ.
+- Sau quorum, chủ tài khoản tự chuyển qua app; lưu mã tham chiếu chống ghi trùng. Không đánh dấu ngân hàng xác nhận chỉ từ ảnh hoặc lời khai.
+- Chứng từ công khai phải là bản đã che PII: giới hạn dung lượng/định dạng, tránh SVG/HTML thực thi, xác thực quyền tải lên, lưu ngoài source và có sao lưu. Hash SHA-256 của đúng byte công khai; không coi hash là bằng chứng hóa đơn thật.
+- Nhãn “Người chuyển đã báo chi” tách khỏi “Ngân hàng đã đối soát”. Nhật ký bất biến theo nghiệp vụ, có sửa sai bằng bản ghi bổ sung, không xóa lịch sử duyệt.
+- Kiểm thử thiếu quorum, trùng người duyệt, sửa số tiền/người nhận, giả quyền, gửi chứng từ trước quorum, ghi trùng, sai quỹ, phiên hết hạn và dữ liệu nhạy cảm trên public API.
+
+## Giới hạn phải giữ rõ
+
+Phê duyệt trên website không khóa tài khoản BIDV. Chủ tài khoản vẫn có thể chuyển ngoài hệ thống. Smart contract multi-sig chỉ kiểm soát rVND thử nghiệm; không thể tuyên bố nó giữ hoặc giải ngân VND. Kết nối SePay đang dùng là báo có; chưa có đối soát tiền ra độc lập.

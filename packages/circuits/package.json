@@ -5,13 +5,16 @@
   "type": "module",
   "scripts": {
     "build": "pnpm compile && pnpm typecheck",
-    "compile": "circom circuits/smoke.circom --r1cs --wasm --sym --output build",
-    "test": "pnpm compile && pnpm test:snarkjs && pnpm test:allocations",
-    "test:snarkjs": "snarkjs r1cs info build/smoke.r1cs",
+    "compile": "circom circuits/smoke.circom --r1cs --wasm --sym --output build && circom circuits/relief_allocation.circom --r1cs --wasm --sym --inspect -l ../../node_modules --output build",
+    "test": "pnpm compile && pnpm test:snarkjs && pnpm test:artifacts && pnpm test:allocations",
+    "test:snarkjs": "snarkjs r1cs info build/smoke.r1cs && snarkjs r1cs info build/relief_allocation.r1cs",
+    "test:artifacts": "node scripts/check-public-and-manifest.mjs --check",
     "test:allocations": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "generate:synthetic": "tsx src/generate-fixture.ts",
-    "vector:synthetic": "tsx src/write-reference-vector.ts"
+    "vector:synthetic": "tsx src/write-reference-vector.ts",
+    "input:synthetic": "tsx src/generate-proof-input.ts",
+    "setup:demo": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup-demo.ps1"
   },
   "dependencies": {
     "@relief/shared": "workspace:*",

@@ -1,0 +1,28 @@
+[Unit]
+Description=Relief Transparency Test web (loopback only)
+After=network.target
+
+[Service]
+Type=simple
+User=relief
+Group=relief
+WorkingDirectory=/srv/relief/current/apps/web
+Environment=NODE_ENV=production
+Environment=NEXT_TELEMETRY_DISABLED=1
+EnvironmentFile=/etc/relief/test.env
+ExecStart=/usr/local/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3100
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/relief /srv/relief/current/apps/web/.next/cache
+# Verify memory under load; do not assume a 1GiB VM can build Next safely.
+MemoryMax=600M
+TasksMax=128
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

@@ -10,6 +10,8 @@ import { friendlyError } from "@/lib/errors";
 import { hashFile, matchingHash, type ReceiptMode } from "@/lib/receipt";
 import { treasuryAbi } from "@/lib/treasury-abi";
 import { tokenAbi } from "@/lib/token-abi";
+import { ProofExecution } from './proof-execution';
+import { requireMatchingProposal, type ProofBundle } from '@/lib/zkp-proof';
 
 type WalletProvider = { request: (args: { method: string; params?: unknown[] }) => Promise<unknown>; on?: (event: string, callback: (...args: unknown[]) => void) => void; removeListener?: (event: string, callback: (...args: unknown[]) => void) => void };
 declare global { interface Window { ethereum?: WalletProvider } }
@@ -63,7 +65,16 @@ export default function Home() {
   async function send(to: Address, abi: Abi, functionName: string, args: readonly unknown[]) {
     if (!config || !account || !writesEnabled || !window.ethereum) throw new Error("Ví, chain hoặc địa chỉ contract chưa được xác minh.");
     const data = encodeFunctionData({ abi, functionName, args }); const client = publicClientFor(config);
+    const provider = window.ethereum;
+    const checkWallet = async () => {
+      const chain = Number(await provider.request({ method: 'eth_chainId' }));
+      const accounts = await provider.request({ method: 'eth_accounts' }) as Address[];
+      if (chain !== config.chainId || accounts[0]?.toLowerCase() !== account.toLowerCase()) throw new Error('Ví hoặc chain đã đổi. Hãy làm mới và thử lại.');
+    };
+    await verifyDeployment(config);
+    await checkWallet();
     await client.call({ account, to, data });
+    await checkWallet();
     const wallet = createWalletClient({ account, chain: chainFor(config), transport: custom(window.ethereum) });
     const hash = await wallet.sendTransaction({ account, to, data }); const receipt = await client.waitForTransactionReceipt({ hash });
     if (receipt.status !== "success") throw new Error(`Giao dịch ${hash} thất bại.`);
@@ -96,16 +107,35 @@ export default function Home() {
     }); }
   async function proposalAction(name: "approveProposal" | "revokeApproval" | "cancelProposal", id: bigint) { if (!config) return;
     await action(async () => { await send(config.treasury, treasuryAbi as Abi, name, [id]); }); }
+  async function executeProof(id: bigint, bundle: ProofBundle) {
+    if (!config) return;
+    await action(async () => {
+      await verifyDeployment(config);
+      const fresh = await loadSnapshot(config);
+      const proposal = fresh.proposals.find(p => p.id === id);
+      if (!fresh.privacyRequired) throw new Error('Deployment không yêu cầu proof; không trình bày no-proof mode là ZKP.');
+      if (!proposal || proposal.status !== 0 || fresh.paused || proposal.approvalCount < fresh.threshold) throw new Error('Proposal chưa đủ điều kiện giải ngân.');
+      requireMatchingProposal(bundle, proposal);
+      setNotice('Đang mô phỏng execute trên chain. Ví chỉ được yêu cầu ký nếu mô phỏng thành công.');
+      await send(config.treasury, treasuryAbi as Abi, 'executeProposal', [id, bundle.proof, bundle.signals]);
+    });
+  }
   async function selectFile(file: File | undefined, setter: (hash: Hex | undefined) => void) { setter(undefined); if (!file) return;
     try { setter(await hashFile(file)); } catch (error) { setNotice(friendlyError(error)); } }
   const selectedProposal = snapshot?.proposals.find((proposal) => proposal.id.toString() === checkProposal);
 
-  return <main>
-    <header className="hero"><div><p className="eyebrow">RELIEF TRANSPARENCY · PHASE 3</p><h1>Bảng minh bạch cứu trợ</h1>
+  return <main className="dashboard">
+    <header className="hero"><div><p className="eyebrow">DASHBOARD / BLOCKCHAIN</p><h1>Minh bạch từ mỗi đóng góp.</h1>
       <p>Dữ liệu tiền và phê duyệt được đọc từ blockchain. Chỉ dùng token thử nghiệm và dữ liệu tổng hợp.</p></div>
       <div className="wallet-box"><button onClick={() => void connect()}>{account ? `${account.slice(0, 8)}…${account.slice(-6)}` : "Kết nối ví EVM"}</button>
         <p>{account ? `Chain ví: ${walletChainId ?? "?"}` : "Xem công khai không cần ví"}</p></div></header>
-    <aside className="warning">ZKP: <strong>pending — chưa tích hợp proof thật.</strong> {snapshot?.privacyRequired ? "Deployment yêu cầu proof; UI chưa thể giải ngân." : "Local no-proof mode nếu contract không yêu cầu proof."} Không dùng tiền thật hoặc PII.</aside>
+    <aside className="warning">ZKP: <strong>{snapshot?.privacyRequired ? 'Deployment yêu cầu proof khi giải ngân.' : 'Chưa có deployment yêu cầu proof được xác minh.'}</strong> Chọn proof trong proposal để kiểm tra và gửi giao dịch. Không dùng tiền thật hoặc PII.</aside>
+    <div className="overview-metrics" aria-label="Tổng quan dữ liệu blockchain">
+      <div><span>Tổng quyên góp on-chain</span><strong>{snapshot ? formatAmount(snapshot.campaigns.reduce((sum, campaign) => sum + campaign.totalReceived, 0n), snapshot.tokenDecimals) : "—"}</strong><small>{snapshot?.tokenSymbol ?? "Chưa có dữ liệu"}</small></div>
+      <div><span>Đã giải ngân</span><strong>{snapshot ? formatAmount(snapshot.campaigns.reduce((sum, campaign) => sum + campaign.totalDisbursed, 0n), snapshot.tokenDecimals) : "—"}</strong><small>{snapshot?.tokenSymbol ?? "Chưa có dữ liệu"}</small></div>
+      <div><span>Chiến dịch</span><strong>{snapshot?.campaigns.length ?? "—"}</strong><small>Được ghi nhận trên blockchain</small></div>
+      <div><span>Ngưỡng phê duyệt</span><strong>{snapshot?.threshold.toString() ?? "—"}</strong><small>Số thành viên tối thiểu duyệt chi</small></div>
+    </div>
     <section className="network"><h2>Mạng và địa chỉ</h2>
       {config ? <><p>Chain dự kiến: <strong>{config.chainId}</strong> · RPC: <code>{config.rpcUrl}</code></p><p>Treasury: <code>{config.treasury}</code></p>
         <p>Token: <code>{config.token}</code></p><p>Verifier: <code>{config.verifier ?? "không cấu hình"}</code></p></> : <p>Chưa có cấu hình deployment.</p>}
@@ -118,7 +148,7 @@ export default function Home() {
       <div className="cards">{snapshot?.campaigns.map((campaign) => <CampaignCard key={campaign.id.toString()} campaign={campaign} decimals={snapshot.tokenDecimals} symbol={snapshot.tokenSymbol} />)}</div></section>
     <section><h2>Proposals</h2>{snapshot?.proposals.length === 0 && <p>Chưa có proposal.</p>}
       <div className="cards">{snapshot?.proposals.map((proposal) => <ProposalCard key={proposal.id.toString()} proposal={proposal} snapshot={snapshot} mode={metadata[proposal.id.toString()]?.mode}
-        now={now} account={account} writesEnabled={writesEnabled && !busy} isApprover={isApprover} isProposer={isProposer} onAction={proposalAction} />)}</div></section>
+        now={now} account={account} writesEnabled={writesEnabled && !busy} isApprover={isApprover} isProposer={isProposer} onAction={proposalAction} onExecute={executeProof} />)}</div></section>
     <section><h2>Lịch sử donation events</h2>{snapshot?.donations.length === 0 && <p>Chưa có donation.</p>}
       <ul className="event-list">{snapshot?.donations.map((donation, index) => <li key={`${donation.tx}-${index}`}>
         Campaign #{donation.campaignId.toString()} · {formatAmount(donation.amount, snapshot.tokenDecimals)} {snapshot.tokenSymbol} · donor <code>{donation.donor}</code> · tx <code>{donation.tx}</code></li>)}</ul></section>
@@ -150,13 +180,14 @@ export default function Home() {
       {selectedProposal && <p>Commitment trên chain: <code>{selectedProposal.receiptCommitment}</code></p>}
       {checkHash && selectedProposal && <p role="status">{matchingHash(checkHash, selectedProposal.receiptCommitment) ? "Hash khớp" : "Hash không khớp"}: <code>{checkHash}</code></p>}
       <p><strong>Hash khớp chỉ chứng minh tính toàn vẹn của đúng byte file, không chứng minh nội dung hoặc sự kiện ngoài đời là thật.</strong></p></section>
-    <footer>Địa chỉ và số tiền trên blockchain có thể bị liên kết. Nên dùng payout address riêng cho mỗi allocation. Chưa có ZKP thật hay bảo đảm ẩn danh.</footer>
+    <footer>Địa chỉ và số tiền trên blockchain có thể bị liên kết. Nên dùng payout address riêng cho mỗi allocation. ZKP không bảo đảm ẩn danh toàn bộ dòng tiền hoặc tính đúng đắn của dữ liệu ngoài đời.</footer>
   </main>;
 }
 
-function ProposalCard({ proposal, snapshot, mode, now, account, writesEnabled, isApprover, isProposer, onAction }: {
+function ProposalCard({ proposal, snapshot, mode, now, account, writesEnabled, isApprover, isProposer, onAction, onExecute }: {
   proposal: Proposal; snapshot: Snapshot; mode?: ReceiptMode; now: bigint; account?: Address; writesEnabled: boolean; isApprover: boolean; isProposer: boolean;
   onAction: (name: "approveProposal" | "revokeApproval" | "cancelProposal", id: bigint) => Promise<void>;
+  onExecute: (id: bigint, bundle: ProofBundle) => Promise<void>;
 }) { const pending = proposal.status === 0 && now <= proposal.expiresAt;
   const mine = Boolean(account && proposal.approvers.some((approver) => approver.toLowerCase() === account.toLowerCase()));
   return <article className="card"><h3>Proposal #{proposal.id.toString()} <span className="badge">{proposalStatus(proposal.status, proposal.expiresAt, now)}</span></h3>
@@ -164,7 +195,10 @@ function ProposalCard({ proposal, snapshot, mode, now, account, writesEnabled, i
       <p>Token: <code>{proposal.token}</code></p><p>Payout: <code>{proposal.payoutAddress}</code></p>
       <p>Expiry: {dateTime(proposal.expiresAt)}</p><p>Approvals: <strong>{proposal.approvalCount}/{snapshot.threshold}</strong></p></div>
     <p>Receipt commitment: <code>{proposal.receiptCommitment}</code></p><p>Receipt mode: <strong>{mode ?? "chưa công bố trong off-chain metadata"}</strong></p>
-    <p>ZKP: <strong>{snapshot.privacyRequired ? "required · pending — chưa tích hợp" : "not applicable · pending integration"}</strong>{snapshot.privacyRequired ? " (proof bắt buộc khi execute)" : " (local no-proof mode)"}</p>
+    <p>ZKP: <strong>{snapshot.privacyRequired ? (proposal.status === 1 ? 'Đã giải ngân trên deployment yêu cầu proof' : 'Proof bắt buộc khi execute; chưa xác nhận giải ngân') : 'Không áp dụng — local no-proof mode'}</strong></p>
+    {snapshot.privacyRequired && proposal.status === 0 && <ProofExecution proposal={proposal}
+      disabled={!writesEnabled || !pending || snapshot.paused || proposal.approvalCount < snapshot.threshold}
+      onExecute={onExecute} />}
     <p>Approvers đang duyệt:</p><ul>{proposal.approvers.length ? proposal.approvers.map((approver) => <li key={approver}><code>{approver}</code></li>) : <li>Chưa có</li>}</ul>
     {!proposal.historyMatchesState && <p className="error">Approval/execution events không khớp state tại block đã đọc.</p>}
     {proposal.executionTx && <p>Execution tx: <code>{proposal.executionTx}</code></p>}

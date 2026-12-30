@@ -1,0 +1,73 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { createLiveOrder, liveCatalog, lookupLiveOrder, receiveLive, type LiveConnection } from './live-donations';
+
+test('live ledger binds owner/fund/account/VA/amount, verifies HMAC, deduplicates and retains late payments for review', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relief-live-'));
+  const keys = ['LIVE_CONNECTIONS_PATH', 'OWNER_DB_PATH', 'LIVE_DONATIONS_DB_PATH', 'LIVE_WEBHOOK_SYNTHETIC_A', 'LIVE_WEBHOOK_SYNTHETIC_B'];
+  const prior = keys.map(k => process.env[k]);
+  const now = Date.now();
+  const connections: LiveConnection[] = [0,1].map(i => ({ id: randomUUID(), ownerId: randomUUID(), fundId: randomUUID(), name: 'Same name', bank: 'BIDV', parent: `000000000${i}`, va: `9624700000${i}1234`, holder: 'SYNTHETIC ONLY', secretEnv: `LIVE_WEBHOOK_SYNTHETIC_${i ? 'B' : 'A'}`, enabled: true }));
+  const save = () => writeFileSync(join(dir, 'connections.json'), JSON.stringify(connections));
+  try {
+    process.env.OWNER_DB_PATH = join(dir, 'owners.sqlite');
+    process.env.LIVE_DONATIONS_DB_PATH = join(dir, 'live.sqlite');
+    process.env.LIVE_CONNECTIONS_PATH = join(dir, 'connections.json');
+    process.env.LIVE_WEBHOOK_SYNTHETIC_A = 'synthetic-A-'.repeat(8);
+    process.env.LIVE_WEBHOOK_SYNTHETIC_B = 'synthetic-B-'.repeat(8);
+    const owners = new DatabaseSync(process.env.OWNER_DB_PATH);
+    owners.exec('CREATE TABLE owner_funds(id TEXT,owner_id TEXT)');
+    for (const c of connections) owners.prepare('INSERT INTO owner_funds VALUES (?,?)').run(c.fundId,c.ownerId);
+    owners.close(); save();
+    assert.equal(liveCatalog().funds.length, 2);
+    assert.equal(liveCatalog().funds[0].lastFour, liveCatalog().funds[1].lastFour);
+    assert.ok(!JSON.stringify(liveCatalog()).includes(connections[0].parent));
+    const token = randomBytes(32).toString('hex');
+    const input = { fundId: connections[0].fundId, amountVnd: '10000', acceptRealMoney: true, lookupToken: token };
+    assert.throws(() => createLiveOrder({ ...input, acceptRealMoney: false },now));
+    assert.throws(() => createLiveOrder({ ...input, fundId: randomUUID() },now));
+    assert.throws(() => createLiveOrder({ ...input, amountVnd: '1e4' },now));
+    const order = createLiveOrder(input, now);
+    assert.equal(order.va, connections[0].va);
+    assert.equal(new URL(order.qrUrl!).searchParams.get('amount'), '10000');
+    assert.equal(createLiveOrder(input, now).id, order.id);
+    assert.throws(() => createLiveOrder({ ...input, amountVnd: '20000' },now));
+    const event = { id: 1, gateway: 'BIDV', accountNumber: connections[0].parent, subAccount: connections[0].va, transferAmount: 10000, transferType: 'in', content: order.transferContent, code: null, referenceCode: 'SYNTHETIC1' };
+    const send = (e = event, c = connections[0], at = now) => {
+      const raw = Buffer.from(JSON.stringify(e));
+      const t = String(Math.floor(at / 1000));
+      const headers = new Headers({ 'x-sepay-timestamp': t, 'x-sepay-signature': 'sha256=' + createHmac('sha256',process.env[c.secretEnv]!).update(t + '.').update(raw).digest('hex') });
+      return receiveLive(c.id,raw,headers,at);
+    };
+    assert.throws(() => receiveLive(connections[0].id,Buffer.from('{}'),new Headers(),now));
+    send({ ...event, id: 2, referenceCode: 'SYNTHETIC2', transferAmount: 9000 });
+    send({ ...event, id: 3, referenceCode: 'SYNTHETIC3', accountNumber: connections[1].parent });
+    send({ ...event, id: 4, referenceCode: 'SYNTHETIC4' },connections[1]);
+    send({ ...event, id: 5, referenceCode: 'SYNTHETIC5', content: order.transferContent + ' RF' + 'A'.repeat(24) });
+    assert.equal(lookupLiveOrder(token,now).status, 'pending');
+    send(); send();
+    assert.equal(lookupLiveOrder(token,now).status, 'confirmed');
+    assert.equal(lookupLiveOrder(token,now).qrUrl, null);
+    assert.throws(() => send({ ...event, transferAmount: 20000 }), /không nhất quán/);
+    const secondToken = randomBytes(32).toString('hex');
+    const second = createLiveOrder({ ...input, lookupToken: secondToken },now);
+    assert.equal(lookupLiveOrder(secondToken,now+31*60_000).status, 'expired');
+    send({ ...event, id: 6, referenceCode: 'SYNTHETIC6', content: second.transferContent },connections[0],now+31*60_000);
+    assert.equal(lookupLiveOrder(secondToken,now+31*60_000).status, 'review');
+    connections[0].enabled=false; save();
+    assert.throws(() => createLiveOrder(input,now));
+    assert.equal(liveCatalog().funds.length, 1);
+    const db = new DatabaseSync(process.env.LIVE_DONATIONS_DB_PATH);
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM live_events WHERE outcome='confirmed'").get()?.n,1);
+    assert.ok(!JSON.stringify(db.prepare('SELECT * FROM live_orders').all()).includes(token));
+    db.close();
+  } finally {
+    keys.forEach((k,i) => { if(prior[i]===undefined) delete process.env[k]; else process.env[k]=prior[i]; });
+    rmSync(dir,{ recursive:true,force:true });
+  }
+});

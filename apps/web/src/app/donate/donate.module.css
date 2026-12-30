@@ -1,0 +1,138 @@
+.page {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 24px 24px 52px;
+  color: #e8edf8;
+  color-scheme: dark;
+}
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 0 28px;
+  border-bottom: 1px solid #dbe7df;
+}
+
+.brand { font-weight: 800; color: #166c52; text-decoration: none; }
+.mode { font-size: .78rem; font-weight: 750; color: #53695f; background: #edf4ef; padding: 9px 13px; border-radius: 99px; }
+
+.hero {
+  display: grid;
+  grid-template-columns: 1.3fr .7fr;
+  align-items: center;
+  gap: 48px;
+  padding: 56px 0 32px;
+}
+
+.hero h1 { font-size: clamp(2.8rem, 7vw, 5.25rem); line-height: .99; letter-spacing: -.06em; margin: 10px 0 18px; }
+.hero > div > p:last-child { max-width: 560px; color: #53695f; line-height: 1.7; font-size: 1.04rem; }
+.kicker { font-size: .72rem; font-weight: 850; letter-spacing: .17em; color: #287b65; margin: 0 0 12px; }
+.notice { background: #fff4d7; border: 1px solid #e8cf82; color: #5c4817; padding: 20px 22px; border-radius: 16px; line-height: 1.55; }
+.notice p { margin: 9px 0 0; }
+
+.content { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 8px; }
+.panel, .receipt, .lookupPanel { background: white; border: 1px solid #dbe7df; border-radius: 18px; padding: 26px; box-shadow: 0 8px 28px #19372b08; }
+.panel h2, .receipt h2, .lookupPanel h2 { font-size: 1.55rem; letter-spacing: -.03em; margin: 0 0 22px; }
+.campaignPicker { width: 100%; margin-bottom: 12px; font: inherit; padding: 12px; border: 1px solid #b5c9bc; border-radius: 9px; color: inherit; background: white; }
+.panel label, .lookupForm label { display: block; font-weight: 700; margin-bottom: 7px; }
+.amount { display: flex; align-items: center; border: 1px solid #b5c9bc; border-radius: 11px; padding-right: 14px; }
+.amount:focus-within { outline: 2px solid #166c52; outline-offset: 1px; }
+.amount input { border: 0 !important; outline: 0 !important; margin: 0 !important; font-size: 1.4rem; font-weight: 750; padding: 14px !important; box-shadow: none !important; }
+.amount span { font-weight: 700; color: #53695f; }
+.hint { font-size: .84rem; line-height: 1.5; color: #64766b; }
+.primary, .lookupForm button { width: 100%; margin-top: 12px; padding: 14px; border: 0; border-radius: 10px; background: #166c52; color: white; font: inherit; font-weight: 750; cursor: pointer; }
+.primary:disabled, .lookupForm button:disabled { opacity: .5; cursor: not-allowed; }
+.stats { background: #f8fbf8; }
+.total { display: block; font-size: 2.1rem; letter-spacing: -.04em; }
+.stats > p { color: #52675a; }
+.statrow { display: flex; justify-content: space-between; gap: 8px; padding: 12px 0; border-top: 1px solid #dbe7df; border-bottom: 1px solid #dbe7df; font-size: .88rem; color: #52675a; }
+
+.receipt { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 25px; align-items: center; margin-top: 20px; border-color: #b2dbc7; }
+.receipt h2 { margin-bottom: 8px; }
+.receiptAmount { font-size: 2rem; font-weight: 850; margin: 10px 0; }
+.receipt code { display: inline-block; background: #eef6f0; padding: 10px 12px; border-radius: 8px; color: #175b43; overflow-wrap: anywhere; }
+.pending { font-weight: 750; color: #815f0d; margin: 16px 0; }
+.tokenLabel { font-size: .82rem; font-weight: 750; color: #53695f; margin: 14px 0 5px; }
+.token { display: inline-block; user-select: all; overflow-wrap: anywhere; padding: 9px 11px; border-radius: 8px; background: #eef6f0; color: #175b43; }
+.lookup { display: inline-block; color: #166c52; font-weight: 700; margin-top: 7px; }
+.privateLink { font-size: .82rem; color: #64766b; line-height: 1.45; }
+.refresh { border: 1px solid #b5c9bc; border-radius: 9px; background: #fff; color: #166c52; font: inherit; font-weight: 750; padding: 10px 14px; cursor: pointer; }
+.refresh:disabled { opacity: .5; cursor: not-allowed; }
+.qr { display: grid; justify-items: center; gap: 8px; text-align: center; font-size: .78rem; color: #805b12; }
+.qr img { width: 200px; height: auto; max-width: 100%; border: 10px solid white; box-shadow: 0 0 0 1px #dbe7df; border-radius: 10px; }
+
+.lookupPanel { margin-top: 20px; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: center; }
+.lookupPanel p:not(.kicker) { color: #64766b; line-height: 1.5; }
+.lookupPanel h2 { margin-bottom: 8px; }
+.lookupForm input { width: 100%; font: inherit; padding: 12px; border: 1px solid #b5c9bc; border-radius: 9px; }
+.error, .loading { padding: 14px 18px; border-radius: 10px; }
+.error { background: #fff0ef; color: #a32032; }
+.loading { color: #53695f; }
+.footer { padding: 28px 0 10px; display: flex; justify-content: space-between; gap: 20px; color: #64766b; font-size: .83rem; line-height: 1.5; }
+.footer a { color: #166c52; font-weight: 700; white-space: nowrap; }
+
+@media (max-width: 700px) {
+  .page { padding: 16px 14px 40px; }
+  .topbar { align-items: flex-start; flex-direction: column; padding-bottom: 18px; }
+  .hero { grid-template-columns: 1fr; gap: 20px; padding: 36px 0 24px; }
+  .hero h1 { font-size: 3.25rem; }
+  .content, .lookupPanel { grid-template-columns: 1fr; }
+  .receipt { grid-template-columns: 1fr; }
+  .qr { justify-items: start; text-align: left; }
+  .footer { flex-direction: column; }
+  .footer a { white-space: normal; }
+}
+
+/* Donor theme. Scope to this route; payment behavior and QR bytes are unchanged. */
+.page { padding: 28px 40px 56px; background: #0c1120 !important; font-size: 16px; line-height: 1.6; }
+:global(.app-content):has(.page) { background: #0c1120; }
+:global(body):has(.page) :global(.app-sidebar nav a:not([href="/donate"]):not([href="/owners"])) { display: none; }
+.topbar { border-color: #29334a; padding-bottom: 22px; }
+.brand { color: #e6d9ff; letter-spacing: -.02em; }
+.mode { color: #d9c9f5; background: #28223e; border: 1px solid #493b64; font-size: 13px; }
+.hero { background: radial-gradient(ellipse at top right, #3c275c55, transparent 65%), #121a2b; border-color: #2c3550; padding: 36px; gap: 32px; }
+.hero h1 { font-size: clamp(2.2rem, 4.4vw, 3.8rem); letter-spacing: -.045em; line-height: 1.12; color: #f5f2ff; }
+.hero > div > p:last-child { color: #b4c0d5; font-size: 16px; }
+.kicker { color: #c6a6ee; font-size: 12px; letter-spacing: .13em; }
+.notice { color: #e1d3f1; background: #30213c; border-color: #614061; border-left: 3px solid #dc8bb5; font-size: 14px; }
+.content { background: transparent; padding: 0; border: 0; box-shadow: none; gap: 22px; }
+.panel, .receipt, .lookupPanel { background: #141e30; border-color: #2b3951; box-shadow: 0 12px 30px #0002; padding: 28px; border-radius: 18px; }
+.panel h2, .receipt h2, .lookupPanel h2 { color: #f1edff; font-size: 1.4rem; }
+.page input, .campaignPicker { color: #e8edf8; background: #0d1626; border-color: #40516f; min-height: 48px; }
+.amount { border-color: #40516f; background: #0d1626; }
+.amount input { background: transparent; font-variant-numeric: tabular-nums; }
+.amount span { color: #b4c0d5; padding-right: 6px; }
+.amount:focus-within { outline-color: #b998f1; }
+.hint, .privateLink, .tokenLabel, .loading, .footer, .stats > p, .lookupPanel p:not(.kicker) { color: #acbad1; font-size: 14px; }
+.primary, .lookupForm button { min-height: 50px; background: linear-gradient(110deg, #7957ca, #a961aa); box-shadow: 0 6px 22px #8456c325; }
+.primary:hover:not(:disabled), .lookupForm button:hover:not(:disabled) { background: linear-gradient(110deg, #8c6bdd, #ba77bb); }
+.page button:focus-visible, .page a:focus-visible, .lookupForm input:focus, .campaignPicker:focus { outline: 3px solid #c9acff; outline-offset: 4px; }
+.stats { background: radial-gradient(ellipse at top right, #56366a50, transparent 70%), #181f34; }
+.total { color: #f0dcff; font-size: clamp(2rem, 3vw, 2.8rem); font-variant-numeric: tabular-nums; }
+.statrow { color: #c0cce0; border-color: #35415a; gap: 16px; flex-wrap: wrap; font-size: 14px; }
+.receipt { border-color: #625080; background: linear-gradient(120deg, #1b2340, #141e30); }
+.receipt code, .token { background: #26324a; color: #d8c3ff; }
+.pending { color: #f0c58c; }
+.lookup, .footer a { color: #d0b3fa; }
+.refresh { color: #e0cffb; background: #283149; border-color: #665284; min-height: 44px; }
+.refresh:hover:not(:disabled) { background: #3b3959; }
+.qr { color: #e6c393; font-size: 14px; }
+.qr img { color-scheme: light; background: white; border: 14px solid white; border-radius: 14px; box-shadow: 0 8px 30px #0003; }
+.lookupForm input { border-color: #40516f; }
+.error { background: #402334; color: #ffc4d5; border: 1px solid #744158; }
+.footer { border-top: 1px solid #29334a; margin-top: 30px; }
+/* Public donor view has no administrative link; admin stays independently protected. */
+.footer a { display: none; }
+@media (max-width: 1100px) { .hero { grid-template-columns: 1fr; gap: 20px; } }
+@media (max-width: 700px) {
+  .page { padding: 20px 16px 40px; }
+  .hero { padding: 24px; }
+  .hero h1 { font-size: 2.35rem; }
+  .panel, .receipt, .lookupPanel { padding: 22px; }
+  .content, .lookupPanel, .receipt { grid-template-columns: minmax(0, 1fr); }
+  .topbar { align-items: flex-start; flex-direction: column; }
+  .qr { justify-items: center; text-align: center; }
+}
+

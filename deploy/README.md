@@ -1,0 +1,63 @@
+# Azure Test deployment candidates (not installed)
+
+These files are review inputs, not an installer and not a public-ready release.
+
+2026-11-28: Node and nginx are installed on the test VM; nginx service remains
+masked. `node deploy/check-nginx-runtime.mjs` passed on that Linux host using
+temporary loopback listeners and a self-signed test certificate. It validates
+the rendered proxy with a synthetic upstream, not the real app or public TLS.
+The harness needs nginx, openssl, Node, and free local ports18443/13100.
+
+## Contents
+
+- `render-nginx.mjs`: emits a TLS nginx server for an explicitly supplied DNS hostname.
+  Usage: `node deploy/render-nginx.mjs relief.example.org` (example only).
+- `render-nginx.test.mjs`: generator/regex regression tests; run
+  `node --test deploy/render-nginx.test.mjs`.
+- `relief-test.service`: non-root Next production service bound to loopback.
+
+## Required before installation
+
+1. Confirm Azure disk/IP SKU, spending limit and budget; select DNS/HTTPS hostname.
+2. Review current Next security advisories and patch dependencies if required.
+3. Install a verified Node24 runtime; verify `/usr/local/bin/node` matches service.
+   Build on Linux with frozen lockfile, not Windows node_modules. VM has about
+   892MiB RAM and no swap; select a controlled build strategy before building.
+4. Create service user `relief`, immutable release at `/srv/relief/current`, and
+   writable `/var/lib/relief` and `.next/cache`. Keep `.next/cache` writable only
+   to this user. Provision `/etc/relief/test.env` root-owned mode0600; systemd
+   reads it before dropping privileges. Use a NEW Test DB and admin secret.
+5. Environment must include `FIAT_MODE=test`, `FIAT_PUBLIC_ORIGIN=https://HOST`,
+   `FIAT_TEST_DB_PATH=/var/lib/relief/test.sqlite`, `FIAT_TEST_ADMIN_KEY`.
+   SePay remains disabled until separately provisioned Test HMAC/account/VA;
+   never copy local env wholesale. Live is not enabled by these templates.
+6. TLS certificates must exist at paths emitted by renderer. No port80 listener
+   or ACME challenge flow is provided; choose certificate bootstrap/renewal first.
+   A DNS name alone is not a valid certificate.
+7. Run `nginx -t` and `systemd-analyze verify` in the actual server environment.
+   Tests here do NOT certify nginx parsing or runtime behavior.
+8. Test on loopback with synthetic upstream and then real Next before exposing:
+   unknown Host, encoded/dot/slash/admin routes, wrong method, wrong Origin,
+   oversized body, rate limiting (429), forged forwarded headers, bad HMAC,
+   and duplicate webhook. Verify legitimate Next chunks load in a browser.
+9. Request approval for public ingress, then configure only80/443 as required.
+   Never open3100/8545. Do not replace the working SePay webhook yet.
+
+## Security and operational notes
+
+- Raw URI/method allowlist intentionally rejects extra/trailing API querystrings,
+  HEAD and encoded paths. Change only with corresponding negative tests.
+- Preserve public Host, strip cookies/Authorization and spoofable forwarding
+  headers. Public access never authorizes administrative routes. Native OpenSSH
+  forwarding to port3100 is the separate admin path; bearer key is still required.
+- Limits are initial conservative values, not load-tested production capacity.
+- nginx access and request-bearing error logs are disabled to avoid leaking
+  private lookup tokens. Add aggregate health metrics without request URLs or
+  payloads; inspect application logs separately before production.
+- No generic '/' redirect, dashboard, image optimizer or public Hardhat routes.
+- Restart/persistence, SQLite consistent backup + restore, rollback and TLS
+  renewal remain required acceptance checks. Never copy an active SQLite DB
+  without its WAL using a plain filesystem copy.
+
+References: https://nginx.org/en/docs/http/ngx_http_proxy_module.html and
+https://nginx.org/en/docs/http/ngx_http_limit_req_module.html .

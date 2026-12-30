@@ -1,0 +1,23 @@
+{
+  "schema": "relief-phase5-demo-artifacts-v1",
+  "curve": "bn128",
+  "scalarField": "21888242871839275222246405745257275088548364400416034343698204186575808495617",
+  "constraints": 6703,
+  "powersOfTauPower": 14,
+  "publicSignalOrder": [
+    "beneficiaryRoot",
+    "campaignId",
+    "proposalId",
+    "payoutAddressAsField",
+    "amount",
+    "allocationId",
+    "nullifier"
+  ],
+  "sha256": {
+    "circuitSource": "b08152d85d30a389ae7781a542aa302b04c4c99aa90bb899dc2f54ef12350adc",
+    "r1cs": "339d3cc7f9eacf7b39737f2e94a5f6d83271fa74527634b0d10b0cfb903d359e",
+    "finalZkey": "8a3cdd03cd10f9467b520ce41884a65b27c6e47d14ee975a580881955de6b45a",
+    "verificationKey": "baffb624a88696639f11b74d0a6b93ecad81c2716436a2e372ae7af16cf5587b"
+  },
+  "setup": "demo-only, fresh local entropy; not a production ceremony"
+}

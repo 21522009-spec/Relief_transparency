@@ -1,6 +1,6 @@
-# Relief Transparency (Phase 3 public dashboard)
+# Relief Transparency (Phase 5 local Groth16 demo)
 
-Educational monorepo for a test-token relief donation and audit prototype. Phase 2 implements the local ERC-20 treasury, campaigns, immutable proposals, 3-of-5 approvals, cancellation, pausing, accounting, events, and a verifier interface. Phase 3 adds a public dashboard and wallet actions. The real Circom membership circuit and Groth16 verifier are scheduled for a later phase.
+Educational monorepo for a test-token relief donation and audit prototype. Phase 2 implements the treasury and 3-of-5 approval flow; Phase 3 adds a public dashboard; Phase 4 adds synthetic Poseidon allocations; Phase 5 adds a Circom membership circuit, Groth16 proof and local Solidity verifier integration.
 
 ## Safety boundary
 
@@ -46,7 +46,7 @@ pnpm --filter @relief/circuits compile
 pnpm --filter @relief/circuits test:snarkjs
 ```
 
-The Circom smoke circuit is intentionally small and only checks compilation. The snarkjs smoke command inspects its R1CS. Contract proof tests use a test-only `MockVerifier` that returns a configurable result; they do not validate Groth16 or beneficiary eligibility. `test:integration` covers the local 500,000,000 rVND donation and 100,000,000 rVND payout flow using that test verifier.
+The smoke circuit still checks the toolchain. The main circuit and real verifier have separate negative and integration tests. Fast contract unit tests retain `MockVerifier`; `test:integration` also runs the real Groth16 flow against a local Hardhat chain.
 
 ## Phase 2 contract rules
 
@@ -76,7 +76,7 @@ In another terminal:
 pnpm --filter @relief/contracts deploy:local
 ```
 
-The script accepts only local chain ID `31337`, uses Hardhat's local accounts, and prints chain ID, token/treasury addresses, approvers, threshold and privacy mode. It deploys with `privacyRequired = false` because there is no real verifier yet. Do not use those local accounts or this deployment for real assets.
+The script accepts only local chain ID `31337`, uses Hardhat's local accounts, and prints chain ID, token/treasury addresses, approvers, threshold and privacy mode. It still deploys the legacy `privacyRequired = false` development mode; the Phase 5 real verifier is exercised by automated tests. Do not use those local accounts or this deployment for real assets.
 
 Copy `.env.example` to `apps/web/.env.local`, then fill `NEXT_PUBLIC_CHAIN_ID=31337`, `NEXT_PUBLIC_RPC_URL=http://127.0.0.1:8545`, `NEXT_PUBLIC_TREASURY_ADDRESS` and `NEXT_PUBLIC_TOKEN_ADDRESS` from the deployment output. Leave `NEXT_PUBLIC_VERIFIER_ADDRESS` blank for the local no-proof deployment. Restart `pnpm dev:web` after changing the file. The wallet must select the same chain ID; the dashboard checks RPC chain ID, contract bytecode and treasury token before enabling writes. Check the displayed addresses and transaction details in your wallet before signing.
 
@@ -119,13 +119,43 @@ pnpm --filter @relief/circuits test:allocations
 
 The generator writes `packages/circuits/build/phase4/public.json` (campaign ID, count and root) and `packages/circuits/build/phase4/private.json` (selected synthetic allocation, leaf, nullifier and Merkle path). Both generated files are Git-ignored; `private.json` is **not encrypted** and must remain in a trusted test environment. The CLI does not print secrets, salts, leaves or private paths. Never pass real beneficiary material to this demonstration generator.
 
-The frozen cross-language vector is `packages/circuits/test-vectors/poseidon-depth8.synthetic.json`; its three allocations, leaves, nullifiers, root and selected path are all synthetic and intentionally committed so Phase 5 Circom tests can compare exact values. Recreate it with `pnpm --filter @relief/circuits vector:synthetic`, then review any diff. The source input is `packages/circuits/fixtures/synthetic-allocations.json`. Phase 5 still needs circuit constraints, negative witness tests, Groth16 setup and verifier integration.
+The frozen cross-language vector is `packages/circuits/test-vectors/poseidon-depth8.synthetic.json`; its three allocations, leaves, nullifiers, root and selected path are all synthetic. Recreate it with `pnpm --filter @relief/circuits vector:synthetic`, then review any diff. The source input is `packages/circuits/fixtures/synthetic-allocations.json`.
 
-## Workspace
+## Phase 5 Groth16 demo
+
+`packages/circuits/circuits/relief_allocation.circom` proves the unchanged Phase 4 six-field Poseidon leaf, depth-8 Merkle path, three-field nullifier, nonzero secret/salt/allocation ID, unsigned 160-bit payout address and positive 64-bit `amount <= maxAmount`. `proposalId` participates in a constrained Poseidon context with the secret and salt, with a nonzero context check. The verifier binds it as a public input, and the treasury checks it against the immutable proposal. The context check can exclude an astronomically rare zero hash; it does not add an off-chain authorization policy. An allocation may be proven for different proposal IDs until its campaign-scoped nullifier is spent.
+
+The circuit declares **exactly seven public inputs and no outputs**. `build/phase5/public.json` is the actual `snarkjs` output, copied to `test-vectors/public.synthetic.json` after validation. Its order is `beneficiaryRoot`, `campaignId`, `proposalId`, `payoutAddressAsField`, `amount`, `allocationId`, `nullifier`. All signals and private fields are canonical decimal strings. `r` is the Circom scalar modulus above; `q` is solely the curve base field and never validates signals. Since Circom field inputs are reduced modulo `r`, `src/proof-input.ts` rejects values `>= r` before witness generation; the treasury also rejects out-of-field public signals.
+
+Run the synthetic demo setup on Windows/PowerShell from the repository root:
+
+```powershell
+pnpm --filter @relief/circuits setup:demo
+pnpm --filter @relief/circuits test
+pnpm --filter @relief/contracts test:real
+```
+
+The setup compiles with `--inspect`, generates a fresh power-14 Powers of Tau (16,384 slots for the current 6,703 constraints), contributes locally, prepares phase 2, creates a circuit zkey, contributes again, exports the verification key and unmodified Solidity verifier, calculates/checks a synthetic witness, proves and verifies it, then validates the public signal order and writes `packages/circuits/artifact-manifest.json` with SHA-256 hashes of the circuit source, R1CS, final zkey and verification key. Fresh random entropy is generated in process memory and is not printed or saved. This **single-machine demo trusted setup is insecure for production**; a reviewed multiparty ceremony and a new phase 2 setup are required for any circuit change. Running setup again changes the zkey, verification key, generated verifier, proof fixture and manifest hashes; review all generated diffs together.
+
+`packages/circuits/build/phase5/input.json` contains synthetic private fields and paths; `.ptau`, `.zkey`, `.wtns`, R1CS and build files are Git-ignored. Keep them local. `test-vectors/proof.synthetic.json`, `test-vectors/public.synthetic.json` and `verification_key.json` are public synthetic artifacts suitable for tests. No real beneficiary data, private keys or operational proof inputs belong in this repository. The adapter accepts native `snarkjs proof.json` Fq2 coefficient order and reverses each G2 pair for the generated EVM verifier. Never edit the generated verifier's cryptographic logic by hand.
+
+On the local test run, main-circuit compilation took about 4.9 s, witness calculation 1.14 s, proof generation 1.89 s and proof verification 1.50 s; Powers of Tau phase 2 preparation took 236.44 s. A later proof recheck took 0.73 s for witness calculation, 1.49 s for proving and 1.02 s for verification. The real adapter proof check used 262,647 estimated gas and `executeProposal` used 384,800 gas on Hardhat. Measurements depend on this machine and tool versions. The public dashboard still marks ZKP execution as pending and has no proof generation or execute button.
+
+## Local mock fiat donations (no wallet required)
+
+The new `/donate` and `/admin/payments` pages demonstrate donation requests and manual reconciliation with persistent SQLite. They are **mock-only**: QR payloads are not bank/MoMo payment codes, no real funds are accepted, and confirmed fiat demo totals never change the Treasury token balance. No on-chain fiat recording is implemented yet.
+
+See [local setup, demo script and security boundaries](docs/fiat-donations-local.md). Admin reconciliation requires a server-only random `FIAT_ADMIN_KEY` (at least 32 characters) in `apps/web/.env.local`. SQLite defaults to `apps/web/data/fiat.sqlite` when launched through the web workspace; use an absolute `FIAT_DB_PATH` for a custom location. APIs are restricted to loopback hostnames. Do not publish this local-only demo via a tunnel or reverse proxy.
+
+## Workspace packages
+
+### SePay/BIDV adapter (local tests only)
+
+The local-test webhook adapter is documented in [SePay integration progress](docs/sepay-integration.md). It verifies HMAC over the raw body and records idempotent processing in SQLite. It is disabled by default and rejects Live mode. No SePay endpoint has been published and no real bank payment has been verified. Keep all existing mock-only warnings until the separate Live integration is completed.
 
 - `apps/web`: Next.js + TypeScript public dashboard with viem wallet/RPC integration and local receipt hash checking.
 - `packages/contracts`: Hardhat contracts, local deployment script and positive/negative tests.
-- `packages/circuits`: Circom smoke test, snarkjs inspection, Phase 4 Poseidon tree and synthetic fixture generator.
+- `packages/circuits`: Circom smoke and membership circuits, Poseidon tree, synthetic fixtures, demo setup and adversarial proof tests.
 - `packages/shared`: shared 3-of-5 constants, public-signal order and strict allocation field/address encoding.
 
 Dependency versions are exact in package manifests and `pnpm-lock.yaml` is the lockfile. Generated build outputs are ignored.

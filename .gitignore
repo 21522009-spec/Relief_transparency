@@ -19,6 +19,10 @@ packages/contracts/typechain-types/
 apps/web/.next/
 apps/web/out/
 apps/web/next-env.d.ts
+apps/web/data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
 
 # Circom/snarkjs generated files
 packages/circuits/build/*
