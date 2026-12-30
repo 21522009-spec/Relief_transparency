@@ -6,6 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "seed:demo": "tsx scripts/seed-demo.mts",
+    "dev:demo": "node --env-file=data/demo/demo.env node_modules/next/dist/bin/next dev",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/lib/*.test.ts",
     "lint": "eslint src"

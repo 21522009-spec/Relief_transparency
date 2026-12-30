@@ -1,161 +1,196 @@
-# Relief Transparency (Phase 5 local Groth16 demo)
+# Minh bạch quyên góp cứu trợ thiên tai với Multi-sig + Privacy tùy chọn
 
-Educational monorepo for a test-token relief donation and audit prototype. Phase 2 implements the treasury and 3-of-5 approval flow; Phase 3 adds a public dashboard; Phase 4 adds synthetic Poseidon allocations; Phase 5 adds a Circom membership circuit, Groth16 proof and local Solidity verifier integration.
+Đồ án cuối kỳ môn **NT547**. Website cho phép người dân ủng hộ quỹ cứu trợ bằng ứng dụng ngân hàng, không cần ví điện tử hay hiểu biết về blockchain, rồi xem công khai từng khoản quỹ đã nhận. Mỗi phiếu ghi nhận được ghi dấu thời gian lên blockchain để không ai sửa được về sau. Phần giải ngân được thiết kế theo ví đa chữ ký 3/5 và bằng chứng không tiết lộ (ZKP) cho danh sách người nhận.
 
-## Safety boundary
+- **Website đang chạy:** https://relief-transparency-demo.eastasia.cloudapp.azure.com
+- **Hợp đồng ghi dấu trên Sepolia:** [`0xa222ab62470c57cae0095def02691bb57612e0b2`](https://sepolia.etherscan.io/address/0xa222ab62470c57cae0095def02691bb57612e0b2)
+- **Ví dụ phiếu đã ghi dấu:** [PG62E275B7B09616ED](https://relief-transparency-demo.eastasia.cloudapp.azure.com/receipts/PG62E275B7B09616ED) · [giao dịch trên Etherscan](https://sepolia.etherscan.io/tx/0x7da0438d77d87a7225679c5d8d406f34b222df13dda21ad4faac68aa72bfe67e)
 
-- Use local development chains and test tokens only. Never use real funds.
-- Never commit private keys, operational secrets, PII, unredacted receipts, or operational private proof inputs. The checked-in Phase 4 vectors contain visibly synthetic test values only.
-- `.env.example` contains empty placeholders only. Local Hardhat accounts are for development and must not be reused elsewhere.
-- The 3-of-5 policy cannot resist three colluding or compromised approvers. Approver membership is fixed in the MVP, so recovery from lost/compromised signer keys requires a reviewed replacement deployment.
-- This prototype is not anonymous, production-ready, professionally audited, or safe for charitable funds. A receipt hash proves byte integrity, not authenticity.
+## Mục lục
 
-## Requirements
+1. [Thành viên](#1-thành-viên)
+2. [Bài toán](#2-bài-toán)
+3. [Giải pháp](#3-giải-pháp)
+4. [Kiến trúc](#4-kiến-trúc)
+5. [Cài đặt và chạy](#5-cài-đặt-và-chạy)
+6. [Kết quả đạt được](#6-kết-quả-đạt-được)
+7. [Giới hạn](#7-giới-hạn)
+8. [Tài liệu thêm](#8-tài-liệu-thêm)
 
-- Windows/PowerShell supported; Node.js `24.11.1` or newer and pnpm `10.26.1`.
-- Circom `2.2.3` available on `PATH`.
-- snarkjs `0.7.6` and circomlib `2.0.5` are pinned dependencies.
+## 1. Thành viên
 
-## Install
+| Họ tên | MSSV | Công việc |
+|---|---|---|
+| Thái Đặng Duy | 21522009 | Toàn bộ: phân tích, hợp đồng, mạch ZKP, website, triển khai Azure |
 
-```powershell
+## 2. Bài toán
+
+Sau mỗi đợt thiên tai, nhiều quỹ cứu trợ (kể cả quỹ do cá nhân đứng ra kêu gọi) nhận tiền vào tài khoản ngân hàng riêng. Người ủng hộ khó biết tiền của mình đã tới chưa, quỹ đã nhận tổng cộng bao nhiêu và đã chi vào đâu. Sao kê thì lộ tên, số tài khoản và nội dung chuyển khoản của người gửi; còn danh sách người nhận hỗ trợ không nên công khai CCCD, số điện thoại hay địa chỉ.
+
+Đề tài cần giải quyết đồng thời:
+
+- **Minh bạch:** ai cũng xem được quỹ đã nhận bao nhiêu, từng khoản lúc nào, mà không cần tài khoản hay ví.
+- **Không sửa được về sau:** dữ liệu đã công bố không thể bị âm thầm thay đổi.
+- **Kiểm soát chi:** một khoản chi cần nhiều người duyệt, không một cá nhân nào tự ý rút tiền.
+- **Riêng tư:** không công khai thông tin người gửi và người nhận; chứng minh người nhận thuộc danh sách hợp lệ mà không lộ danh tính.
+- **Dễ dùng:** người không rành công nghệ vẫn tự ủng hộ và tự kiểm tra được.
+
+## 3. Giải pháp
+
+| Thành phần | Cách làm |
+|---|---|
+| **Ủng hộ bằng app ngân hàng** | Người ủng hộ chọn quỹ, đánh dấu đã kiểm tra tên người nhận, quét mã VietQR và **tự nhập số tiền** trong app. Tiền đi thẳng vào tài khoản BIDV của quỹ; website không giữ tiền và không tự trừ tiền. |
+| **Ghi nhận tự động** | SePay gửi webhook báo có. Máy chủ kiểm tra chữ ký HMAC, thời gian, ngân hàng, tài khoản, VA, chiều tiền và mã ủng hộ trong nội dung, chống ghi trùng, rồi tạo **phiếu ghi nhận** với mã công khai riêng (`PG…`). |
+| **Lịch sử công khai** | Trang của mỗi quỹ hiện tổng đã nhận, số lượt và danh sách phiếu. Phiếu không chứa tên, số tài khoản hay nội dung chuyển khoản của người gửi. Khi chưa đủ dữ liệu chi, trang ghi rõ "chưa đủ dữ liệu", không suy ra số dư. |
+| **Đối soát của chủ quỹ** | Khoản tiền đến mà không khớp mã (sai mã, thiếu mã, đến muộn) không được tự cộng. Chủ quỹ chọn *Ghi nhận cho quỹ* hoặc *Không thuộc quỹ*, bắt buộc ghi chú, và không sửa được quyết định. |
+| **Ghi dấu thời gian lên blockchain** | Một tác vụ chạy ngầm mỗi 10 phút gom các phiếu và quyết định đối soát mới vào một **cây Merkle** (mỗi lá có salt ngẫu nhiên, nối thành chuỗi hash) rồi ghi gốc Merkle lên hợp đồng `ReliefAnchor` trên Sepolia. Người dùng chỉ thấy một dòng *"Đã ghi dấu thời gian lên blockchain lúc …"* kèm liên kết Etherscan; API phiếu trả thêm bằng chứng Merkle để ai cũng tự kiểm tra. |
+| **Ví đa chữ ký 3/5 (Multi-sig)** | Hợp đồng `ReliefTreasury`: năm người duyệt cố định, một khoản chi cần ít nhất ba người duyệt cùng nội dung; đề nghị chi không sửa được, có hạn, chỉ thực thi một lần; có quyền tạm dừng khi nghi lộ khóa. |
+| **Privacy tùy chọn (ZKP)** | Mạch Circom `relief_allocation` + Groth16: chứng minh người nhận thuộc cây Merkle danh sách được duyệt (Poseidon, độ sâu 8), số tiền không vượt hạn mức và chưa nhận lần nào (nullifier), mà không lộ danh tính. Bật/tắt bằng cờ `privacyRequired` bất biến của hợp đồng. |
+| **Giải ngân VND** | Quy trình trên web: chủ quỹ lập đề nghị, 3/5 người duyệt, chủ tài khoản tự chuyển bằng app, đăng chứng từ đã che kèm SHA-256, khớp với báo nợ hoặc sao kê. Đã làm và kiểm thử cục bộ bằng dữ liệu giả; trên bản công khai đang chờ đủ 5 người duyệt. |
+
+Theo góp ý khi trình bày, giao diện **không hiển thị thuật ngữ kỹ thuật**: blockchain chạy ngầm, người dùng chỉ thấy phiếu và một dòng thời gian. Trang [Hướng dẫn](https://relief-transparency-demo.eastasia.cloudapp.azure.com/huong-dan) giải thích từng bước cho người ủng hộ, chủ quỹ và người duyệt.
+
+## 4. Kiến trúc
+
+```mermaid
+flowchart LR
+  D[Người ủng hộ<br/>app ngân hàng] -- quét VietQR, tự nhập tiền --> B[(Tài khoản BIDV<br/>của quỹ)]
+  B -- báo có --> S[SePay]
+  S -- webhook ký HMAC --> W[Website Next.js<br/>apps/web]
+  W --> L[(Sổ nhận tiền<br/>SQLite)]
+  O[Chủ quỹ] -- đối soát khoản chờ --> W
+  P[Người xem<br/>không cần đăng nhập] -- lịch sử quỹ, phiếu PG --> W
+  J[Tác vụ ghi dấu<br/>systemd timer 10 phút] -- chỉ đọc --> L
+  J --> A[(Sổ ghi dấu<br/>chuỗi hash + Merkle)]
+  J -- anchor gốc Merkle --> C[[ReliefAnchor<br/>Sepolia]]
+  W -- đọc trạng thái ghi dấu --> A
+  P -. kiểm tra trên Etherscan .-> C
+```
+
+Phần hợp đồng giải ngân và ZKP chạy trên mạng Hardhat cục bộ với token thử nghiệm rVND:
+
+```mermaid
+flowchart LR
+  N[Nhà tài trợ] -- donate rVND --> T[[ReliefTreasury<br/>multi-sig 3/5]]
+  R[Người đề xuất] -- createProposal --> T
+  AP[5 người duyệt] -- approve / revoke --> T
+  Z[Mạch Circom<br/>relief_allocation] -- proof Groth16 --> V[[Verifier + Adapter]]
+  T -- executeProposal: đủ 3 chữ ký + proof hợp lệ + nullifier mới --> V
+  T -- chuyển rVND --> NR[Địa chỉ nhận một lần]
+```
+
+**Cấu trúc thư mục**
+
+| Thư mục | Nội dung |
+|---|---|
+| `apps/web` | Website Next.js 15 (React 19), API, sổ SQLite (`node:sqlite`), tác vụ ghi dấu `scripts/anchor-job.mjs`, script dữ liệu mẫu `scripts/seed-demo.mts` |
+| `packages/contracts` | Hardhat: `ReliefTreasury`, `ReliefVerifierAdapter`, `GeneratedReliefVerifier` (Groth16), `MockVND` (rVND), `ReliefAnchor`; bằng chứng đã xuất ở `evidence/` |
+| `packages/circuits` | Mạch Circom `relief_allocation.circom`, sinh dữ liệu phân bổ giả, vector kiểm thử và khóa xác minh |
+| `packages/shared` | Hằng số và kiểu dữ liệu dùng chung: trường BN254, độ sâu Merkle, ngưỡng 3/5, thứ tự public signal, chuẩn hóa dữ liệu phân bổ |
+| `deploy` | Systemd, Nginx (danh sách đường dẫn cho phép), các script cài đặt lên Azure |
+| `docs` | Yêu cầu, kiến trúc chi tiết, mô hình đe dọa, tài liệu bàn giao; `docs/archive` là tài liệu các giai đoạn trước |
+
+**Triển khai:** Ubuntu trên Azure, Nginx HTTPS chỉ cho phép đúng các đường dẫn công khai (mọi đường dẫn khác trả 404), Next.js chạy dưới user riêng chỉ nghe ở `127.0.0.1`, quản trị qua Tailscale/SSH. Tác vụ ghi dấu nhận khóa ký và URL RPC qua `LoadCredential` của systemd, không đọc được thư mục cấu hình bí mật.
+
+## 5. Cài đặt và chạy
+
+### Yêu cầu
+
+- Node.js **24.11.1** trở lên (dùng `node:sqlite` và chạy TypeScript trực tiếp)
+- pnpm **10.26.1** (`corepack enable` rồi `corepack prepare pnpm@10.26.1 --activate`)
+- Chỉ khi biên dịch lại mạch: Circom 2
+
+### Cài đặt
+
+```bash
+git clone <địa chỉ repo này>
+cd relief-transparency
 pnpm install --frozen-lockfile
 ```
 
-## Build and run
+### Chạy website với dữ liệu giả
 
-```powershell
-pnpm build
-pnpm dev:web
+```bash
+pnpm --filter @relief/web seed:demo
+pnpm --filter @relief/web dev:demo
 ```
 
-The dashboard is served locally at `http://localhost:3000`. Without deployment variables, it shows a configuration error and disables all writes.
+Lệnh đầu tạo `apps/web/data/demo/` (đã nằm trong `.gitignore`) gồm một chủ quỹ mẫu, một quỹ đã kết nối với tài khoản **giả**, ba khoản ủng hộ đã khớp và một khoản chờ đối soát. Các báo có giả được ký HMAC giống SePay nên đi qua đúng đường xử lý của tiền thật. Lệnh thứ hai chạy website tại http://localhost:3000.
 
-## Test
+- **Khám phá quỹ:** http://localhost:3000/funds hiện "Quỹ mẫu cứu trợ lũ miền Trung", 350.000 ₫ · 3 lượt.
+- **Quản lý quỹ:** http://localhost:3000/owners, đăng nhập `chuquy-demo` / `chi-dung-de-chay-thu`, có 1 khoản 30.000 ₫ chờ đối soát.
+- Xóa `apps/web/data/demo` nếu muốn tạo lại dữ liệu từ đầu.
 
-```powershell
-pnpm test
-pnpm --filter @relief/web lint
+Ở chế độ chạy thử, nút hiện mã QR tạo ảnh VietQR cho tài khoản giả; **đừng chuyển tiền thật** vào mã đó.
+
+### Chạy kiểm thử
+
+```bash
+pnpm --filter @relief/web test            # website: nhận tiền, phiếu công khai, đối soát, giải ngân, ghi dấu
 pnpm --filter @relief/web typecheck
-pnpm --filter @relief/web test
+pnpm --filter @relief/web lint
+pnpm --filter @relief/contracts test      # hợp đồng: multi-sig, ReliefAnchor, verifier Groth16 thật
+pnpm --filter @relief/circuits test:allocations   # sinh dữ liệu phân bổ, cây Merkle, nullifier
+node --test deploy/render-nginx.test.mjs  # danh sách đường dẫn Nginx
+```
+
+### Hợp đồng và ZKP trên Hardhat
+
+```bash
 pnpm --filter @relief/contracts compile
-pnpm --filter @relief/contracts test
-pnpm --filter @relief/contracts test:unit
-pnpm --filter @relief/contracts test:integration
-pnpm --filter @relief/circuits compile
-pnpm --filter @relief/circuits test:snarkjs
+pnpm --filter @relief/contracts test:real   # thực thi proposal 3/5 với proof Groth16 thật
 ```
 
-The smoke circuit still checks the toolchain. The main circuit and real verifier have separate negative and integration tests. Fast contract unit tests retain `MockVerifier`; `test:integration` also runs the real Groth16 flow against a local Hardhat chain.
+Biên dịch lại mạch và tạo lại trusted setup (cần Circom 2, chạy trên PowerShell): `pnpm --filter @relief/circuits setup:demo` rồi `pnpm --filter @relief/circuits test`. Setup này chỉ dùng một máy nên **không an toàn cho môi trường thật**; chạy lại sẽ thay khóa xác minh, verifier và proof mẫu.
 
-## Phase 2 contract rules
+### Build bản công khai
 
-- `MockVND` is an owner-minted test ERC-20 with zero decimals. A deployed treasury supports exactly one immutable token address. Donations transfer and attribute tokens in one transaction; direct token transfers remain unattributed.
-- Deployment fixes five unique approver addresses and a threshold of three. Admin can manage proposer/guardian roles but cannot change approver membership or transfer treasury tokens outside the proposal flow.
-- A proposal stores the campaign root active when it is created. Business fields cannot be edited. Proposal `amount` must be positive and `< 2^64`; donation totals have no 64-bit cap. Expiry must be within 30 days of creation. Pending proposals past expiry are treated as expired by callers/UI.
-- Approvers may approve or revoke while a proposal is pending and unexpired. Any account may execute after three active approvals, adequate campaign and actual token balances, and the configured proof check.
-- `privacyRequired` is immutable. When true, execution requires the verifier adapter to accept the seven public signals. When false, proof verification is skipped and the deployment must be clearly labeled as a local development mode. Both modes compare proposal signals and reject reused nullifiers.
-- Public signal order is `beneficiaryRoot`, `campaignId`, `proposalId`, `payoutAddressAsField`, `amount`, `allocationId`, `nullifier`. EVM addresses are encoded as unsigned 160-bit integers. Every public signal is checked against BN254 Circom scalar field `r`, including the nullifier. Curve base field `q` is not used to validate signals.
-- Guardian can pause donations and execution. Only `DEFAULT_ADMIN_ROLE` can unpause. Pause does not give transfer authority. Proposal creation, approvals, revocation and cancellation remain available while paused.
-- The local deployment keeps its admin role so it can unpause after an incident. Renouncing every admin would remove that recovery path; any later governance change needs a separate review.
-- Receipt commitments are SHA-256 hashes of the exact final redacted file bytes or exact encrypted ciphertext bytes. The contract stores the commitment but cannot verify off-chain content, redaction or real-world authenticity.
-
-If an approver key is suspected compromised, the guardian should pause, the team should stop requesting approvals, inspect pending proposals and on-chain approvals, then plan a reviewed replacement deployment. The fixed approver set has no on-chain key rotation or guaranteed recovery after three keys are lost or compromised. The detailed Phase 2 review is in `docs/phase2-acceptance.md`.
-
-## Local development deployment
-
-Start a Hardhat node in one PowerShell terminal:
-
-```powershell
-pnpm --filter @relief/contracts node
+```bash
+OWNER_PORTAL_MODE=public-draft pnpm --filter @relief/web build
 ```
 
-In another terminal:
+Chế độ `public-draft` khóa cứng phần giải ngân. Cách cài lên máy chủ (systemd, Nginx, tác vụ ghi dấu, triển khai `ReliefAnchor`) nằm trong [deploy/README.md](deploy/README.md).
 
-```powershell
-pnpm --filter @relief/contracts deploy:local
-```
+## 6. Kết quả đạt được
 
-The script accepts only local chain ID `31337`, uses Hardhat's local accounts, and prints chain ID, token/treasury addresses, approvers, threshold and privacy mode. It still deploys the legacy `privacyRequired = false` development mode; the Phase 5 real verifier is exercised by automated tests. Do not use those local accounts or this deployment for real assets.
+**Trên Azure (bản công khai)**
 
-Copy `.env.example` to `apps/web/.env.local`, then fill `NEXT_PUBLIC_CHAIN_ID=31337`, `NEXT_PUBLIC_RPC_URL=http://127.0.0.1:8545`, `NEXT_PUBLIC_TREASURY_ADDRESS` and `NEXT_PUBLIC_TOKEN_ADDRESS` from the deployment output. Leave `NEXT_PUBLIC_VERIFIER_ADDRESS` blank for the local no-proof deployment. Restart `pnpm dev:web` after changing the file. The wallet must select the same chain ID; the dashboard checks RPC chain ID, contract bytecode and treasury token before enabling writes. Check the displayed addresses and transaction details in your wallet before signing.
+- Website chạy HTTPS với bốn mục: Khám phá quỹ, Quản lý quỹ, Giải ngân, Hướng dẫn; dùng tốt trên điện thoại (kiểm tra ở khổ 375 px).
+- **Thử bằng tiền thật:** ngày 04/12/2026 chuyển 10.000 ₫ theo QR của quỹ Test, SePay báo có, website tự hiện "Đã nhận" mà không cần thao tác tay. Quỹ Test hiện công khai 20.000 ₫ · 2 lượt, khớp với sổ.
+- **Ghi dấu thật trên Sepolia:** hợp đồng `ReliefAnchor` triển khai ở khối 12441193; lô đầu tiên (2 bản ghi) ở khối 12441195. Đã kiểm chứng: gốc Merkle trên chuỗi khớp API, tính lại lá từ phiếu công khai và bằng chứng Merkle đều đúng. Mỗi lần ghi dấu tốn khoảng 41 nghìn gas, dù lô có tới 500 bản ghi.
+- Nginx chỉ mở đúng các đường dẫn công khai; trang quản trị và API nội bộ đều trả 404 từ Internet.
 
-## Phase 3 dashboard
+**Trên Hardhat (hợp đồng giải ngân)**
 
-- Public reads do not require a wallet. Campaign totals, disbursements, remaining accounted balances, proposals and approval counts come from contract reads at one block. Donation, approval, revocation and execution histories come from contract events. The UI flags mismatches between donation totals/approval events and current contract state.
-- Connect an EVM wallet for test-chain actions. Donors approve the exact ERC-20 amount and then donate in a separate transaction. Proposers can create campaigns/proposals and cancel pending proposals. Fixed approvers can approve or revoke pending unexpired proposals. The UI disables writes on the wrong chain or if deployment checks fail; contract authorization remains authoritative.
-- Proposal creation hashes the exact selected file bytes locally with SHA-256 and sends only the commitment to the contract. Select `public-redacted` for a final redacted file, or `private-encrypted` for final ciphertext. The browser cannot verify redaction or encryption; the operator must do that before selecting the file. The file is never uploaded by this UI.
-- After proposal creation the UI downloads a small JSON entry such as `{ "1": { "mode": "public-redacted" } }`. Review it and merge it into `packages/contracts/evidence/receipt-metadata.json` to record the off-chain receipt mode. This metadata has no authority over on-chain amount, approval or commitment. If an entry has not been published, the UI says its mode is unknown. Do not publish unredacted files, private storage paths, names, phone numbers, identity numbers, secrets or keys.
-- Anyone with a copy of the redacted or encrypted file can hash it locally and compare it to the on-chain commitment. A matching hash proves byte integrity only, not real-world authenticity. The dashboard never fetches receipt content or PII.
-- ZKP is explicitly shown as **pending**. This phase has no proof-generation or execute UI. A local `privacyRequired=false` deployment is visibly labeled no-proof mode; it is only for tests. The presence of an execution event under a mock verifier is not represented as a real verified proof.
+- Kịch bản đầy đủ với 100.000.000 rVND thử nghiệm: hai chữ ký bị từ chối; đủ ba chữ ký nhưng sửa số tiền bị từ chối; đủ ba chữ ký và proof hợp lệ mới giải ngân, rồi không giải ngân lại được. Bản ghi giao dịch ở [`packages/contracts/evidence/blockchain-evidence.json`](packages/contracts/evidence/blockchain-evidence.json).
+- Mạch ZKP khoảng 6.700 ràng buộc. Trên máy cục bộ: tạo proof khoảng 1,9 giây, xác minh khoảng 1,5 giây; kiểm tra proof trên chuỗi khoảng 263 nghìn gas, `executeProposal` khoảng 385 nghìn gas.
 
-Direct RPC event scanning from block zero is suitable for the local demo. Some public RPCs cap log ranges; use a reviewed indexer or paginated log queries before scaling. A malicious RPC can still misreport both reads and events; compare important transactions in an independent explorer/RPC. Metadata URI contents are operator-controlled and must be reviewed before publication. Payout addresses, timing and amounts remain public and linkable.
+**Kiểm thử tự động (chạy ngày 30/12/2026, tất cả đạt)**
 
-## Phase 4 synthetic allocation generator
+| Bộ kiểm thử | Số test |
+|---|---|
+| Website (`@relief/web`) | 31 |
+| Hợp đồng, kiểm thử đơn vị | 26 |
+| Hợp đồng, tích hợp (gồm verifier Groth16 thật) | 4 |
+| Mạch và dữ liệu phân bổ (`@relief/circuits`) | 13 |
+| Danh sách đường dẫn Nginx | 3 |
 
-Phase 4 adds an operator-side Poseidon allocation pipeline. It accepts **synthetic test data only**; the JSON input must have `purpose: "synthetic-test-only"` and each allocation must contain exactly `identitySecret`, `campaignId`, `payoutAddress`, `maxAmount`, `allocationId`, and `randomSalt`. Field values in JSON are canonical unsigned decimal strings. JavaScript `number` values, negative values, values at or above the BN254 scalar modulus `r`, zero secrets/salts/IDs/amounts, extra PII fields, mixed campaign IDs and duplicate allocation IDs are rejected. Proposal `amount` and private `maxAmount` are each limited to 64 bits for the later circuit comparator.
+## 7. Giới hạn
 
-Encoding and commitments are fixed as follows:
+- **Ghi dấu thời gian chỉ chứng minh dữ liệu đã tồn tại và không bị sửa sau thời điểm ghi**, không chứng minh tiền thật đã chuyển hay chứng từ là thật. Sepolia là mạng thử; ETH dùng trả phí không có giá trị.
+- **Phiếu do website tạo**, không phải chứng từ của ngân hàng. Tiền thật chỉ được xác nhận qua báo có của SePay.
+- **Phê duyệt trên web không khóa được tài khoản ngân hàng cá nhân**: chủ tài khoản vẫn có thể chuyển tiền ngoài website. Multi-sig chỉ thực sự ràng buộc với token trên hợp đồng (rVND trên Hardhat), không với VND trong ngân hàng.
+- **Giải ngân VND chưa mở trên bản công khai** vì chưa có đủ 5 người duyệt; phần này mới kiểm thử cục bộ bằng dữ liệu giả.
+- Trusted setup của ZKP chỉ chạy trên một máy (không an toàn cho thực tế); bộ 5 người duyệt cố định, không xoay khóa trên chuỗi.
+- Chỉ hỗ trợ BIDV qua SePay; chưa có khôi phục mật khẩu cho chủ quỹ; việc xác minh chủ quỹ và kết nối tài khoản nhận do người vận hành làm thủ công.
 
-```text
-r (Circom scalar field) = 21888242871839275222246405745257275088548364400416034343698204186575808495617
-q (curve base field)   = 21888242871839275222246405745257275088696311157297823662689037894645226208583
-payoutAddressAsField = unsigned big-endian integer of the 20 address bytes
-leaf = Poseidon(identitySecret, campaignId, payoutAddressAsField,
-                maxAmount, allocationId, randomSalt)
-nullifier = Poseidon(identitySecret, campaignId, allocationId)
-parent = Poseidon(leftChild, rightChild)
-```
+## 8. Tài liệu thêm
 
-The tree has depth 8 and up to 256 leaves. Allocations occupy leaves in input order; unused leaf slots are the field value zero. Path index `0` means the current node is left of its sibling, `1` means right. Paths list the leaf-level sibling first and root-level sibling last. All output field values and path indices are decimal strings; array positions and fixture counts are ordinary metadata, not blockchain values. The generated root can be supplied to `createCampaign` or `updateBeneficiaryRoot`. The generator sends no transaction. `ReliefTreasury` now rejects values `>= r` and proposal amounts `>= 2^64`.
-
-From the repository root, run:
-
-```powershell
-pnpm --filter @relief/circuits generate:synthetic
-pnpm --filter @relief/circuits generate:synthetic -- --input fixtures/synthetic-allocations.json --index 1
-pnpm --filter @relief/circuits test:allocations
-```
-
-The generator writes `packages/circuits/build/phase4/public.json` (campaign ID, count and root) and `packages/circuits/build/phase4/private.json` (selected synthetic allocation, leaf, nullifier and Merkle path). Both generated files are Git-ignored; `private.json` is **not encrypted** and must remain in a trusted test environment. The CLI does not print secrets, salts, leaves or private paths. Never pass real beneficiary material to this demonstration generator.
-
-The frozen cross-language vector is `packages/circuits/test-vectors/poseidon-depth8.synthetic.json`; its three allocations, leaves, nullifiers, root and selected path are all synthetic. Recreate it with `pnpm --filter @relief/circuits vector:synthetic`, then review any diff. The source input is `packages/circuits/fixtures/synthetic-allocations.json`.
-
-## Phase 5 Groth16 demo
-
-`packages/circuits/circuits/relief_allocation.circom` proves the unchanged Phase 4 six-field Poseidon leaf, depth-8 Merkle path, three-field nullifier, nonzero secret/salt/allocation ID, unsigned 160-bit payout address and positive 64-bit `amount <= maxAmount`. `proposalId` participates in a constrained Poseidon context with the secret and salt, with a nonzero context check. The verifier binds it as a public input, and the treasury checks it against the immutable proposal. The context check can exclude an astronomically rare zero hash; it does not add an off-chain authorization policy. An allocation may be proven for different proposal IDs until its campaign-scoped nullifier is spent.
-
-The circuit declares **exactly seven public inputs and no outputs**. `build/phase5/public.json` is the actual `snarkjs` output, copied to `test-vectors/public.synthetic.json` after validation. Its order is `beneficiaryRoot`, `campaignId`, `proposalId`, `payoutAddressAsField`, `amount`, `allocationId`, `nullifier`. All signals and private fields are canonical decimal strings. `r` is the Circom scalar modulus above; `q` is solely the curve base field and never validates signals. Since Circom field inputs are reduced modulo `r`, `src/proof-input.ts` rejects values `>= r` before witness generation; the treasury also rejects out-of-field public signals.
-
-Run the synthetic demo setup on Windows/PowerShell from the repository root:
-
-```powershell
-pnpm --filter @relief/circuits setup:demo
-pnpm --filter @relief/circuits test
-pnpm --filter @relief/contracts test:real
-```
-
-The setup compiles with `--inspect`, generates a fresh power-14 Powers of Tau (16,384 slots for the current 6,703 constraints), contributes locally, prepares phase 2, creates a circuit zkey, contributes again, exports the verification key and unmodified Solidity verifier, calculates/checks a synthetic witness, proves and verifies it, then validates the public signal order and writes `packages/circuits/artifact-manifest.json` with SHA-256 hashes of the circuit source, R1CS, final zkey and verification key. Fresh random entropy is generated in process memory and is not printed or saved. This **single-machine demo trusted setup is insecure for production**; a reviewed multiparty ceremony and a new phase 2 setup are required for any circuit change. Running setup again changes the zkey, verification key, generated verifier, proof fixture and manifest hashes; review all generated diffs together.
-
-`packages/circuits/build/phase5/input.json` contains synthetic private fields and paths; `.ptau`, `.zkey`, `.wtns`, R1CS and build files are Git-ignored. Keep them local. `test-vectors/proof.synthetic.json`, `test-vectors/public.synthetic.json` and `verification_key.json` are public synthetic artifacts suitable for tests. No real beneficiary data, private keys or operational proof inputs belong in this repository. The adapter accepts native `snarkjs proof.json` Fq2 coefficient order and reverses each G2 pair for the generated EVM verifier. Never edit the generated verifier's cryptographic logic by hand.
-
-On the local test run, main-circuit compilation took about 4.9 s, witness calculation 1.14 s, proof generation 1.89 s and proof verification 1.50 s; Powers of Tau phase 2 preparation took 236.44 s. A later proof recheck took 0.73 s for witness calculation, 1.49 s for proving and 1.02 s for verification. The real adapter proof check used 262,647 estimated gas and `executeProposal` used 384,800 gas on Hardhat. Measurements depend on this machine and tool versions. The public dashboard still marks ZKP execution as pending and has no proof generation or execute button.
-
-## Local mock fiat donations (no wallet required)
-
-The new `/donate` and `/admin/payments` pages demonstrate donation requests and manual reconciliation with persistent SQLite. They are **mock-only**: QR payloads are not bank/MoMo payment codes, no real funds are accepted, and confirmed fiat demo totals never change the Treasury token balance. No on-chain fiat recording is implemented yet.
-
-See [local setup, demo script and security boundaries](docs/fiat-donations-local.md). Admin reconciliation requires a server-only random `FIAT_ADMIN_KEY` (at least 32 characters) in `apps/web/.env.local`. SQLite defaults to `apps/web/data/fiat.sqlite` when launched through the web workspace; use an absolute `FIAT_DB_PATH` for a custom location. APIs are restricted to loopback hostnames. Do not publish this local-only demo via a tunnel or reverse proxy.
-
-## Workspace packages
-
-### SePay/BIDV adapter (local tests only)
-
-The local-test webhook adapter is documented in [SePay integration progress](docs/sepay-integration.md). It verifies HMAC over the raw body and records idempotent processing in SQLite. It is disabled by default and rejects Live mode. No SePay endpoint has been published and no real bank payment has been verified. Keep all existing mock-only warnings until the separate Live integration is completed.
-
-- `apps/web`: Next.js + TypeScript public dashboard with viem wallet/RPC integration and local receipt hash checking.
-- `packages/contracts`: Hardhat contracts, local deployment script and positive/negative tests.
-- `packages/circuits`: Circom smoke and membership circuits, Poseidon tree, synthetic fixtures, demo setup and adversarial proof tests.
-- `packages/shared`: shared 3-of-5 constants, public-signal order and strict allocation field/address encoding.
-
-Dependency versions are exact in package manifests and `pnpm-lock.yaml` is the lockfile. Generated build outputs are ignored.
+| Tài liệu | Nội dung |
+|---|---|
+| [Đề xuất đề tài](docs/Minh-bach-quyen-gop-Multisig-Privacy.md) | Ý tưởng, phạm vi MVP và checklist ban đầu |
+| [Yêu cầu](docs/requirements.md), [kiến trúc chi tiết](docs/architecture.md), [mô hình đe dọa](docs/threat-model.md) | Đặc tả hợp đồng, mạch, bảo mật; phân tích insider collusion và key compromise |
+| [Giải ngân VND](docs/vnd-disbursement-next.md) | Quy trình 3/5, chứng từ, khớp tiền ra, đính chính |
+| [Nhiều chủ quỹ](docs/multi-owner-rollout.md) | Cách xác minh và kết nối quỹ mới |
+| [Triển khai Azure](docs/azure-test-deployment.md), [deploy/README.md](deploy/README.md) | Máy chủ, Nginx, systemd, tác vụ ghi dấu |
+| [Tài liệu bàn giao](docs/BAN-GIAO-AI-NT547.md) | Trạng thái chi tiết, kịch bản demo 5 phút, lưu ý vận hành |
